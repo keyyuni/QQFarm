@@ -36,9 +36,13 @@ static IMP gOriginalDelegateMessage;
 
 #pragma mark - 帧数据取 body
 
-/** SRWebSocketFrameData 协议只保证有 -data，个别版本叫 payload */
+/** SRWebSocketFrameData 协议只保证有 -data，个别版本叫 payload；ARC 下不能直接 performSelector */
 @protocol QFFrameDataLike <NSObject>
+@optional
 - (NSData *)data;
+- (NSData *)payload;
+- (NSData *)payloadData;
+- (NSData *)rawData;
 @end
 
 static NSData *QFExtractFrameData(id frameData) {
@@ -47,17 +51,22 @@ static NSData *QFExtractFrameData(id frameData) {
     if ([frameData isKindOfClass:[NSString class]]) {
         return [(NSString *)frameData dataUsingEncoding:NSUTF8StringEncoding];
     }
-    // 不用直接调 objc_msgSend：ARC 下对这种强转限制多，respondsToSelector + 类型化调用更稳
+    id<QFFrameDataLike> likable = (id<QFFrameDataLike>)frameData;
     if ([frameData respondsToSelector:@selector(data)]) {
-        id value = [(id<QFFrameDataLike>)frameData data];
-        if ([value isKindOfClass:[NSData class]] && [(NSData *)value length] > 0) return (NSData *)value;
+        NSData *value = [likable data];
+        if (value.length > 0) return value;
     }
-    NSArray<NSString *> *candidates = @[@"payload", @"payloadData", @"rawData"];
-    for (NSString *name in candidates) {
-        SEL selector = NSSelectorFromString(name);
-        if (![frameData respondsToSelector:selector]) continue;
-        id value = [frameData performSelector:selector];
-        if ([value isKindOfClass:[NSData class]] && [(NSData *)value length] > 0) return (NSData *)value;
+    if ([frameData respondsToSelector:@selector(payload)]) {
+        NSData *value = [likable payload];
+        if (value.length > 0) return value;
+    }
+    if ([frameData respondsToSelector:@selector(payloadData)]) {
+        NSData *value = [likable payloadData];
+        if (value.length > 0) return value;
+    }
+    if ([frameData respondsToSelector:@selector(rawData)]) {
+        NSData *value = [likable rawData];
+        if (value.length > 0) return value;
     }
     return nil;
 }
