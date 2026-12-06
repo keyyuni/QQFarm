@@ -101,10 +101,7 @@ static void QQFarmInstallSummonGesture(void) {
             [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
         }
     }
-    UIWindow *keyWindow = [UIApplication sharedApplication].keyWindow;
-    if (keyWindow && ![windows containsObject:keyWindow]) {
-        [windows addObject:keyWindow];
-    }
+    // 插件最低支持 iOS 14，一定走 scene，不用（已废弃的）UIApplication.keyWindow
     for (UIWindow *window in windows) {
         [[QQFarmGestureSummoner shared] installOnWindow:window];
     }
