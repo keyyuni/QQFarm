@@ -1,0 +1,104 @@
+name: Build Tweak
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  THEOS: ${{ github.workspace }}/theos
+
+jobs:
+  build:
+    name: Build (${{ matrix.scheme }})
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [traditional, rootless, roothide]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Theos
+        run: |
+          set -euo pipefail
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          git clone --depth 1 https://github.com/theos/sdks.git "$THEOS/sdks"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          echo "Theos: $THEOS"
+          ls "$THEOS/bin" | head -20
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          clang --version
+          make --version | head -1
+          dpkg-deb --version | head -1 || true
+
+      - name: Build package
+        run: |
+          set -euo pipefail
+          make clean || true
+          if [ "${{ matrix.scheme }}" = "traditional" ]; then
+            make package FINALPACKAGE=1
+          else
+            THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} make package FINALPACKAGE=1
+          fi
+
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          ls -lh packages/ || true
+          for f in packages/*.deb; do
+            [ -e "$f" ] || continue
+            cp "$f" "out/${{ matrix.scheme }}-$(basename "$f")"
+          done
+          ls -lh out/
+          # 编译产物 dylib 也带出来，方便自己塞进 App 或排查
+          find .theos/obj -name "QQFarm.dylib" -exec cp {} "out/${{ matrix.scheme }}-QQFarm.dylib" \; || true
+          test -n "$(ls -A out)" || (echo "没有任何产物，构建可能失败" && exit 1)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QQFarm-${{ matrix.scheme }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten
+        run: |
+          mkdir -p release
+          for dir in artifacts/*/; do
+            scheme=$(basename "$dir")
+            for deb in "$dir"*.deb; do
+              [ -e "$deb" ] || continue
+              cp "$deb" "release/${scheme}-$(basename "$deb")"
+            done
+          done
+          ls -lh release
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.deb
+          generate_release_notes: true

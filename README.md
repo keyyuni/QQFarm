@@ -8,6 +8,8 @@
 ## 功能特性
 
 *   **自动抓取 Code**：Hook QQ 的 WebSocket 通信，自动提取登录凭证。
+*   **自动抓取好友 GID**：旁路解析 WebSocket 收包里的好友 RPC（`gamepb.friendpb.FriendService`），去重累计后自动上传到服务端「已知好友 GID」列表，无需再走服务器抓包代理。
+*   **好友按账号自动归位**：从登录响应（`gamepb.userpb.UserService.PlayerLogin`）里取自己的 GID / 昵称 / openID 作为账号指纹，抓到的好友会自动只上传给对应的那个服务端账号；多账号切换时也不会互相串数据。
 *   **摇一摇唤出**：在 QQ 界面摇一摇即可唤出悬浮控制台（需先成功抓取 Code）。
 *   **非模态悬浮窗**：操作悬浮窗的同时不影响 QQ 的正常使用，支持点击穿透。
 *   **账号管理**：
@@ -45,6 +47,27 @@ make install
 ./build.sh
 ```
 
+### 没有本地环境：用 GitHub Actions 构建
+
+本机不用装 Theos / Xcode，仓库里已经带好 workflow（`.github/workflows/build.yml`），推上去就自动编译：
+
+1. 把代码推到 GitHub（`main` / `master` 分支）。
+2. 打开仓库的 **Actions** 页，等 `Build Tweak` 跑完。
+3. 在对应运行记录的 **Artifacts** 里下载 `QQFarm-traditional` / `QQFarm-rootless` / `QQFarm-roothide`，解压后就是 `.deb`（顺带还有 `QQFarm.dylib`）。
+4. 也可以手动触发：Actions → Build Tweak → **Run workflow**。
+
+三个包对应不同的越狱环境，装之前先确认自己属于哪种：
+
+| 包 | 适用环境 | 安装路径 |
+| --- | --- | --- |
+| `traditional` | 传统 rootful 越狱（unc0ver / checkra1n 等，有 `/Library` 可写根） | `/Library/MobileSubstrate/DynamicLibraries` |
+| `rootless` | Dopamine / palera1n rootless（无根，文件在 `/var/jb`） | `/var/jb/Library/...` |
+| `roothide` | roothide Bootstrap 环境 | `var/jb` 虚拟根 |
+
+> 打 tag（例如 `git tag v1.2.0 && git push --tags`）会额外自动建 Release，把三个 `.deb` 都挂上去，方便直接在手机上用 Sileo / Filza 下载安装。
+
+也可以直接用别人/自己搭的 Linux 或 macOS 机器，只要装好 Theos（`git clone --recursive https://github.com/theos/theos.git ~/theos`，再把 `theos/sdks` 放进去），`./build.sh all` 一样能出三个包。
+
 ## 使用说明
 
 1.  **安装插件**：将生成的 `.deb` 包安装到越狱的 iOS 设备上（支持巨魔注入），并注销（Respring）。
@@ -74,6 +97,19 @@ make install
     *   参数：`id`, `name`, `code`, `platform`, `loginType`
 *   `POST /api/accounts/:id/start`：启动任务。
 *   `POST /api/accounts/:id/stop`：停止任务。
+*   `POST /api/friend-known-gids/batch-add`：上传抓取到的好友 GID（增量合并）。
+    *   Header：`x-account-id`（目标账号）、`x-admin-token`
+    *   参数：`{ "gids": ["123456789", "987654321"] }`
+
+## 好友 GID 自动上传
+
+1.  插件会从登录响应里读当前登录的 `openID / 自己的 GID / 昵称`，先用本地记录过的绑定匹配服务端账号；本地没有记录时再拉一次 `GET /api/accounts`，依次按 `code`、昵称唯一匹配、唯一账号兜底来认。
+2.  首次使用时建议在对应账号卡片点一次「更新」（或点卡片上的好友行手动上传一次）：这一步会把 `openID / GID / code → 账号` 的绑定写进 `friends.plist`，之后同一账号登录就完全自动，不用再点。
+3.  在 QQ 里打开 农场 → 好友列表，插件旁路解析 WS 收包中的好友列表 RPC，按登录会话分别累计 GID。
+4.  抓到新好友 15 秒后自动上传给匹配到的账号；账号卡片上的好友行显示「好友 N 个（待同步 X）/ 已同步」，点一下可立即上传。
+5.  GID 与绑定关系持久化在 `Documents/QQFarm/friends.plist`，重启 QQ 不清空；换回之前登录过的账号时能直接命中 openID 绑定。
+
+> 说明：服务端接口是增量合并（`store.setKnownFriendGids`），不会覆盖机器人自己同步的好友列表，因此分批抓取、重复上传都没问题。
 
 ## 目录结构
 

@@ -8,8 +8,11 @@ TWEAK_NAME = QQFarm
 
 QQFarm_FILES = Tweak.x \
                src/hooks/QQFarmWebSocket.x \
+               src/hooks/QQFarmNetworkTap.x \
                src/hooks/QQFarmShakeHandler.x \
                src/utils/QQFarmUtils.m \
+               src/utils/QQFarmProtobuf.m \
+               src/utils/QQFarmFriendCapture.m \
                src/ui/QQFarmOverlay.mm
 
 QQFarm_CFLAGS = -fobjc-arc

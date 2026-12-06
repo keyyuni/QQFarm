@@ -18,4 +18,24 @@
  */
 + (NSString *)getLastCapturedCode;
 
+/**
+ * 获取最后一次捕获到的 openID
+ *
+ * 网关地址形如
+ *   wss://gate-obt.nqf.qq.com/prod/ws?platform=...&code=<CODE>&openID=<OPENID>
+ * openID 是「用户 + 小游戏」维度的稳定身份，用来把抓到的数据挂到对应账号上，
+ * 比每次登录都会变的 code 更适合做账号指纹。
+ */
++ (NSString *)getLastCapturedOpenId;
+
+/**
+ * 配置文件路径 (Documents/QQFarm/config.plist)，目录不存在时会自动创建
+ */
++ (NSString *)configFilePath;
+
+/**
+ * 读取配置 (QQFarmServer / QQFarmToken)
+ */
++ (NSDictionary *)loadConfig;
+
 @end

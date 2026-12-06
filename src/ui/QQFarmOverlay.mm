@@ -1,5 +1,6 @@
 #import "QQFarmOverlay.h"
 #import "../utils/QQFarmUtils.h"
+#import "../utils/QQFarmFriendCapture.h"
 #import <objc/runtime.h>
 
 static char kAccountKey;
@@ -20,7 +21,11 @@ static char kAccountKey;
 @property (nonatomic, strong) UIButton *addAccountButton; // 添加账号按钮
 @property (nonatomic, strong) UIScrollView *accountsScrollView; // 账号列表
 @property (nonatomic, strong) UIRefreshControl *refreshControl; // 下拉刷新控件
+@property (nonatomic, strong) UILabel *friendStatusLabel; // 设置页里的好友抓取状态
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UILabel *> *friendLabels; // 账号卡片里的好友行
 @property (nonatomic, weak) UIView *currentAlertCover; // 当前显示的 Alert 遮罩
+- (NSString *)friendStatusText;
+- (NSString *)friendRowTextForAccount:(NSString *)accountId;
 @end
 
 @implementation QQFarmOverlay
@@ -41,6 +46,7 @@ static char kAccountKey;
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
+        _friendLabels = [NSMutableDictionary dictionary];
         self.windowLevel = UIWindowLevelAlert + 100;
         self.backgroundColor = [UIColor clearColor]; // 透明背景，非模态
         self.hidden = YES;
@@ -168,9 +174,21 @@ static char kAccountKey;
         _codeInput.enabled = NO; // 禁止输入
         _codeInput.text = [QQFarmUtils getLastCapturedCode]; // 填充获取到的 code
         [_settingsView addSubview:_codeInput];
+
+        // 好友抓取状态
+        _friendStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(15, 210, 270, 60)];
+        _friendStatusLabel.font = [UIFont systemFontOfSize:11];
+        _friendStatusLabel.textColor = [UIColor grayColor];
+        _friendStatusLabel.numberOfLines = 0;
+        _friendStatusLabel.text = [self friendStatusText];
+        _friendStatusLabel.userInteractionEnabled = YES;
+        [_friendStatusLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onFriendStatusTapped)]];
+        [_settingsView addSubview:_friendStatusLabel];
         
         // 监听 Code 捕获通知
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onCodeCaptured:) name:@"kQQFarmCodeCapturedNotification" object:nil];
+        // 监听好友抓取通知
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onFriendsCaptured:) name:kQQFarmFriendsUpdatedNotification object:nil];
         
         // 服务器输入框 (修改回使用配置文件)
         _serverInput.text = [self loadConfig][@"QQFarmServer"];
@@ -257,6 +275,17 @@ static char kAccountKey;
                          NSString *respStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
                          [self showCustomAlertWithTitle:@"添加失败" message:[NSString stringWithFormat:@"解析错误: %@", respStr]];
                     } else if ([respDict[@"ok"] boolValue]) {
+                        // 新建账号后绑定 ID，并把已抓取的好友一并上传
+                        NSDictionary *respData = [respDict[@"data"] isKindOfClass:[NSDictionary class]] ? respDict[@"data"] : nil;
+                        NSArray *accountList = [respData[@"accounts"] isKindOfClass:[NSArray class]] ? respData[@"accounts"] : nil;
+                        NSDictionary *newAccount = accountList.count > 0 ? accountList.lastObject : nil;
+                        NSString *newAccountId = newAccount[@"id"] ? [NSString stringWithFormat:@"%@", newAccount[@"id"]] : @"";
+                        if (newAccountId.length > 0) {
+                            [QQFarmFriendCapture rememberAccountId:newAccountId];
+                            if ([QQFarmFriendCapture capturedCount] > 0) {
+                                [QQFarmFriendCapture uploadToAccount:newAccountId completion:nil];
+                            }
+                        }
                         [self showCustomAlertWithTitle:@"成功" message:@"账号添加成功"];
                     } else {
                         NSString *errMsg = respDict[@"message"] ?: @"未知错误";
@@ -290,7 +319,31 @@ static char kAccountKey;
         
         // 切换到设置页时，刷新 Code 显示
         self.codeInput.text = [QQFarmUtils getLastCapturedCode];
+        self.friendStatusLabel.text = [self friendStatusText];
     }
+}
+
+/**
+ * 设置页的好友状态文案：总数 / 待同步 / 当前登录身份 / 自动匹配结果
+ */
+- (NSString *)friendStatusText {
+    NSInteger total = [QQFarmFriendCapture capturedCount];
+    NSInteger pending = [QQFarmFriendCapture pendingCount];
+    NSString *identity = [QQFarmFriendCapture currentSelfDescription];
+    NSString *accountId = [QQFarmFriendCapture currentAccountId];
+
+    NSMutableString *text = [NSMutableString stringWithFormat:@"好友 GID：已抓取 %ld 个 · 待同步 %ld 个",
+                             (long)total, (long)pending];
+    if (identity.length > 0) {
+        [text appendFormat:@"\n当前登录：%@", identity];
+    }
+    if (accountId.length > 0) {
+        [text appendFormat:@" · 已匹配账号 %@", accountId];
+    } else if (identity.length > 0) {
+        [text appendString:@" · 未匹配到账号，点卡片「更新」绑定一次即可"];
+    }
+    [text appendString:@"\n打开农场好友列表会自动累计，抓到的好友只上传给对应账号"];
+    return text;
 }
 
 - (void)onCodeCaptured:(NSNotification *)notification {
@@ -300,6 +353,67 @@ static char kAccountKey;
             self.codeInput.text = code;
         }
     });
+}
+
+/**
+ * 点设置页的好友状态文案：重新拿服务端账号表匹配一次当前登录
+ */
+- (void)onFriendStatusTapped {
+    NSString *identity = [QQFarmFriendCapture currentSelfDescription];
+    if (identity.length == 0) {
+        [self showCustomAlertWithTitle:@"还没有登录信息" message:@"先在 QQ 里进入一次农场，插件抓到登录响应后才能识别当前账号"];
+        return;
+    }
+    [QQFarmFriendCapture refreshAccountBinding];
+    [self showCustomAlertWithTitle:@"重新匹配" message:[NSString stringWithFormat:@"已清掉当前会话（%@）的匹配记录，正在按服务端账号表重新匹配；匹配不到就点对应卡片「更新」绑定一次", identity]];
+}
+
+- (void)onFriendsCaptured:(NSNotification *)notification {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NSString *accountId in self.friendLabels.allKeys) {
+            UILabel *label = self.friendLabels[accountId];
+            label.text = [self friendRowTextForAccount:accountId];
+        }
+        self.friendStatusLabel.text = [self friendStatusText];
+    });
+}
+
+/**
+ * 账号卡片上的好友行文案：该账号已累计的数量 + 同步状态
+ */
+- (NSString *)friendRowTextForAccount:(NSString *)accountId {
+    NSInteger count = [QQFarmFriendCapture capturedCountForAccount:accountId];
+    NSInteger pending = [QQFarmFriendCapture pendingCountForAccount:accountId];
+    NSString *prefix = [[QQFarmFriendCapture currentAccountId] isEqualToString:accountId] ? @"当前登录 · " : @"";
+    NSString *state = count == 0 ? @"暂无" : (pending > 0 ? [NSString stringWithFormat:@"待同步 %ld", (long)pending] : @"已同步");
+    return [NSString stringWithFormat:@"%@好友 %ld 个（%@）· 点此上传", prefix, (long)count, state];
+}
+
+- (void)onFriendsTapped:(UITapGestureRecognizer *)sender {
+    NSDictionary *acc = objc_getAssociatedObject(sender.view, &kAccountKey);
+    if (!acc) return;
+    
+    NSString *accountId = [NSString stringWithFormat:@"%@", acc[@"id"] ?: @""];
+    NSInteger count = [QQFarmFriendCapture capturedCountForAccount:accountId];
+    NSInteger total = [QQFarmFriendCapture capturedCount];
+    NSString *accountName = acc[@"name"] ?: @"当前账号";
+
+    if (count == 0 && total == 0) {
+        [self showCustomAlertWithTitle:@"暂无好友" message:@"还没有抓到好友 GID，请先在 QQ 里打开农场的好友列表"];
+        return;
+    }
+
+    NSString *msg = count > 0
+        ? [NSString stringWithFormat:@"将属于「%@」的 %ld 个好友 GID 上传到服务端？", accountName, (long)count]
+        : [NSString stringWithFormat:@"该账号还没有抓到好友，是否把尚未归属的 %ld 个 GID 上传到「%@」？", (long)total, accountName];
+
+    [self showCustomConfirmAlertWithTitle:@"上传好友" message:msg confirmHandler:^{
+        [QQFarmFriendCapture rememberAccountId:accountId];
+        [QQFarmFriendCapture uploadToAccount:accountId completion:^(BOOL ok, NSString *message) {
+            [self showCustomAlertWithTitle:(ok ? @"上传成功" : @"上传失败")
+                                   message:(message.length > 0 ? message : (ok ? @"好友 GID 已上传" : @"未知错误"))];
+        }];
+    }];
 }
 
 // 重写 hitTest 实现点击透传
@@ -470,10 +584,11 @@ static char kAccountKey;
     
     CGFloat y = 10;
     CGFloat width = self.accountsScrollView.frame.size.width - 20;
+    [self.friendLabels removeAllObjects];
     
     for (NSDictionary *acc in accounts) {
         // 卡片容器 (负责阴影)
-        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(10, y, width, 90)];
+        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(10, y, width, 112)];
         card.backgroundColor = [UIColor clearColor];
         card.layer.shadowColor = [UIColor blackColor].CGColor;
         card.layer.shadowOpacity = 0.1;
@@ -499,7 +614,13 @@ static char kAccountKey;
         }
         
         NSString *platformStr = [NSString stringWithFormat:@"平台: %@", platformDisplay];
-        NSString *gidStr = [NSString stringWithFormat:@"GID: %@", acc[@"gid"] ?: @""];
+        // GID 优先用服务端返回的；服务端没有时用手机端匹配到的这个账号登录 GID
+        NSString *cardAccountId = [NSString stringWithFormat:@"%@", acc[@"id"] ?: @""];
+        NSString *gidValue = acc[@"gid"];
+        if (![gidValue isKindOfClass:[NSString class]] || [gidValue length] == 0) {
+            gidValue = [QQFarmFriendCapture selfGidForAccount:cardAccountId];
+        }
+        NSString *gidStr = [NSString stringWithFormat:@"GID: %@", gidValue ?: @""];
         
         // 状态角标
         BOOL isRunning = [acc[@"running"] boolValue];
@@ -524,12 +645,25 @@ static char kAccountKey;
         l2.textColor = [UIColor darkGrayColor];
         [cardContent addSubview:l2];
         
+        // 好友抓取行（点击上传该账号）
+        UILabel *l3 = [[UILabel alloc] initWithFrame:CGRectMake(10, 45, width - 20, 18)];
+        l3.text = [self friendRowTextForAccount:cardAccountId];
+        l3.font = [UIFont systemFontOfSize:11];
+        l3.textColor = [UIColor systemBlueColor];
+        l3.userInteractionEnabled = YES;
+        [l3 addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onFriendsTapped:)]];
+        objc_setAssociatedObject(l3, &kAccountKey, acc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [cardContent addSubview:l3];
+        if (acc[@"id"]) {
+            self.friendLabels[[NSString stringWithFormat:@"%@", acc[@"id"]]] = l3;
+        }
+        
         [self.accountsScrollView addSubview:card];
         
         // 按钮布局
         CGFloat btnW = (width - 40) / 3;
-        CGFloat btnH = 30.0;
-        CGFloat btnY = 50.0;
+        CGFloat btnH = 28.0;
+        CGFloat btnY = 72.0;
         
         // 更新按钮
         UIButton *updateBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -567,7 +701,7 @@ static char kAccountKey;
         [deleteBtn addTarget:self action:@selector(onDeleteTapped:) forControlEvents:UIControlEventTouchUpInside];
         [cardContent addSubview:deleteBtn];
         
-        y += 100; // 90 (高度) + 10 (间距)
+        y += 122; // 112 (高度) + 10 (间距)
     }
     
     self.accountsScrollView.contentSize = CGSizeMake(self.accountsScrollView.frame.size.width, y);
@@ -640,6 +774,12 @@ static char kAccountKey;
                          NSString *respStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
                          [self showCustomAlertWithTitle:@"更新失败" message:[NSString stringWithFormat:@"解析错误: %@", respStr]];
                     } else if ([respDict[@"ok"] boolValue]) {
+                        // 记住账号，之后抓到的新好友会自动上传
+                        NSString *accountId = [NSString stringWithFormat:@"%@", acc[@"id"] ?: @""];
+                        [QQFarmFriendCapture rememberAccountId:accountId];
+                        if ([QQFarmFriendCapture capturedCount] > 0) {
+                            [QQFarmFriendCapture uploadToAccount:accountId completion:nil];
+                        }
                         [self showCustomAlertWithTitle:@"成功" message:@"账号 Code 已更新"];
                     } else {
                         // 如果 ok 为 false，尝试显示 message 或者整个 json
