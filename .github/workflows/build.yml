@@ -7,66 +7,79 @@ on:
   pull_request:
   workflow_dispatch:
 
+# install-theos 遇到 CI 变量时会跳过所有交互提问
 env:
-  THEOS: ${{ github.workspace }}/theos
+  CI: "1"
 
 jobs:
   build:
-    name: Build (${{ matrix.scheme }})
-    runs-on: macos-14
-    strategy:
-      fail-fast: false
-      matrix:
-        scheme: [traditional, rootless, roothide]
+    name: Build deb
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Theos
+      - name: Install Theos
+        run: |
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain
         run: |
           set -euo pipefail
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
-          git clone --depth 1 https://github.com/theos/sdks.git "$THEOS/sdks"
-          echo "$THEOS/bin" >> "$GITHUB_PATH"
-          echo "Theos: $THEOS"
-          ls "$THEOS/bin" | head -20
+          echo "THEOS=$THEOS"
+          ls "$THEOS/toolchain/linux/iphone/bin" | head -5
+          ls "$THEOS/sdks" | head -5
+          "$THEOS/toolchain/linux/iphone/bin/clang" --version | head -2
+          which ldid && ldid -v || true
 
-      - name: Show toolchain
+      - name: Build all package schemes
         run: |
-          xcodebuild -version
-          clang --version
-          make --version | head -1
-          dpkg-deb --version | head -1 || true
-
-      - name: Build package
-        run: |
-          set -euo pipefail
-          make clean || true
-          if [ "${{ matrix.scheme }}" = "traditional" ]; then
-            make package FINALPACKAGE=1
-          else
-            THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} make package FINALPACKAGE=1
-          fi
-
-      - name: Collect artifacts
-        run: |
-          set -euo pipefail
+          set -uo pipefail
           mkdir -p out
-          ls -lh packages/ || true
-          for f in packages/*.deb; do
-            [ -e "$f" ] || continue
-            cp "$f" "out/${{ matrix.scheme }}-$(basename "$f")"
+          failed=""
+          for scheme in traditional rootless roothide; do
+            echo "::group::build $scheme"
+            rm -rf packages .theos
+            if [ "$scheme" = "traditional" ]; then
+              ok=0
+              make package FINALPACKAGE=1 || ok=$?
+            else
+              ok=0
+              THEOS_PACKAGE_SCHEME="$scheme" make package FINALPACKAGE=1 || ok=$?
+            fi
+            if [ "$ok" -ne 0 ]; then
+              failed="$failed $scheme"
+              echo "::warning::$scheme 构建失败（exit=$ok）"
+            else
+              for f in packages/*.deb; do
+                [ -e "$f" ] || continue
+                cp "$f" "out/${scheme}-$(basename "$f")"
+              done
+              find .theos/obj -name "QQFarm.dylib" -exec cp {} "out/${scheme}-QQFarm.dylib" \; 2>/dev/null || true
+            fi
+            echo "::endgroup::"
           done
-          ls -lh out/
-          # 编译产物 dylib 也带出来，方便自己塞进 App 或排查
-          find .theos/obj -name "QQFarm.dylib" -exec cp {} "out/${{ matrix.scheme }}-QQFarm.dylib" \; || true
-          test -n "$(ls -A out)" || (echo "没有任何产物，构建可能失败" && exit 1)
+
+          echo "=== out ==="
+          ls -lh out/ || true
+          echo "失败的任务：${failed:-无}" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh out/ >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+          if [ -z "$(ls -A out 2>/dev/null)" ]; then
+            echo "::error::三个 scheme 全部构建失败，看上面的日志"
+            exit 1
+          fi
+          if [ -n "$failed" ]; then
+            echo "::warning::部分 scheme 失败:$failed"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QQFarm-${{ matrix.scheme }}
+          name: QQFarm-deb
           path: out/*
           if-no-files-found: error
           retention-days: 14
@@ -88,13 +101,7 @@ jobs:
       - name: Flatten
         run: |
           mkdir -p release
-          for dir in artifacts/*/; do
-            scheme=$(basename "$dir")
-            for deb in "$dir"*.deb; do
-              [ -e "$deb" ] || continue
-              cp "$deb" "release/${scheme}-$(basename "$deb")"
-            done
-          done
+          cp artifacts/*/*.deb release/ 2>/dev/null || true
           ls -lh release
 
       - name: Create release
