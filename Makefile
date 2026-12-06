@@ -11,6 +11,7 @@ QQFarm_FILES = Tweak.x \
                src/hooks/QQFarmNetworkTap.x \
                src/hooks/QQFarmShakeHandler.x \
                src/utils/QQFarmUtils.m \
+               src/utils/QQFarmDiag.m \
                src/utils/QQFarmProtobuf.m \
                src/utils/QQFarmFriendCapture.m \
                src/ui/QQFarmOverlay.mm

@@ -1,0 +1,26 @@
+#import <Foundation/Foundation.h>
+
+/**
+ * 抓包链路诊断计数器。
+ *
+ * 目的：手机上不方便看 syslog，把「钩子挂没挂上 / 挂上后有没有命中 / 解析命中几条」
+ * 计数出来，拼成一段文本显示在悬浮窗里，截图就能定位问题在哪一层。
+ *
+ * 键名约定：
+ *   create.sr / create.ns          SRWebSocket / NSURLSessionWebSocketTask 创建次数
+ *   recv.srMessage / recv.srFrame / recv.wsTask   三个收包钩子的命中次数
+ *   tcp.bytes                     recv() 层面收到的字节数
+ *   frame / ident / friends       交给 QQFarmFriendCapture 后：收帧 / 认出登录 / 认出好友
+ */
+void QQFarmDiagReset(void);
+
+void QQFarmDiagNote(NSString *key);
+void QQFarmDiagAdd(NSString *key, long long amount);
+long long QQFarmDiagCount(NSString *key);
+
+/// 挂载结果之类的一次性信息，会原样出现在报告里
+void QQFarmDiagSetInfo(NSString *key, NSString *value);
+NSString *QQFarmDiagInfo(NSString *key);
+
+/// 拼成可直接显示的诊断文本（多行，给悬浮窗弹窗用）
+NSString *QQFarmDiagText(void);

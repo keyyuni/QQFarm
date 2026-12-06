@@ -1,6 +1,7 @@
 #import "QQFarmOverlay.h"
 #import "../utils/QQFarmUtils.h"
 #import "../utils/QQFarmFriendCapture.h"
+#import "../utils/QQFarmDiag.h"
 #import <objc/runtime.h>
 
 static char kAccountKey;
@@ -26,6 +27,7 @@ static char kAccountKey;
 @property (nonatomic, weak) UIView *currentAlertCover; // 当前显示的 Alert 遮罩
 - (NSString *)friendStatusText;
 - (NSString *)friendRowTextForAccount:(NSString *)accountId;
+- (void)copyAlertText:(UILongPressGestureRecognizer *)sender;
 @end
 
 @implementation QQFarmOverlay
@@ -342,7 +344,7 @@ static char kAccountKey;
     } else if (identity.length > 0) {
         [text appendString:@" · 未匹配到账号，点卡片「更新」绑定一次即可"];
     }
-    [text appendString:@"\n打开农场好友列表会自动累计，抓到的好友只上传给对应账号"];
+    [text appendFormat:@"\n收包 %lld 帧 · 点这段文字可看抓包诊断", QQFarmDiagCount(@"frame")];
     return text;
 }
 
@@ -361,7 +363,12 @@ static char kAccountKey;
 - (void)onFriendStatusTapped {
     NSString *identity = [QQFarmFriendCapture currentSelfDescription];
     if (identity.length == 0) {
-        [self showCustomAlertWithTitle:@"还没有登录信息" message:@"先在 QQ 里进入一次农场，插件抓到登录响应后才能识别当前账号"];
+        if (QQFarmDiagCount(@"frame") == 0) {
+            [self showCustomAlertWithTitle:@"抓包诊断" message:QQFarmDiagText()];
+        } else {
+            [self showCustomAlertWithTitle:@"还没有登录信息"
+                                   message:@"收到过帧但没解析出登录身份，可能登录响应还没到；重进一次农场看看"];
+        }
         return;
     }
     [QQFarmFriendCapture refreshAccountBinding];
@@ -399,7 +406,8 @@ static char kAccountKey;
     NSString *accountName = acc[@"name"] ?: @"当前账号";
 
     if (count == 0 && total == 0) {
-        [self showCustomAlertWithTitle:@"暂无好友" message:@"还没有抓到好友 GID，请先在 QQ 里打开农场的好友列表"];
+        // 一个都没抓到，多半是收包钩子没命中：直接弹诊断，截图就能定位
+        [self showCustomAlertWithTitle:@"还没抓到好友（抓包诊断）" message:QQFarmDiagText()];
         return;
     }
 
@@ -1012,53 +1020,75 @@ static char kAccountKey;
     if (self.currentAlertCover) {
         [self.currentAlertCover removeFromSuperview];
     }
-    
+
+    // 先按文案算高度，诊断这种多行文本才不会被裁掉
+    CGFloat alertWidth = 285;
+    CGFloat textWidth = alertWidth - 30;
+    UIFont *msgFont = [UIFont systemFontOfSize:12];
+    CGSize textSize = [message boundingRectWithSize:CGSizeMake(textWidth, MAXFLOAT)
+                                           options:NSStringDrawingUsesLineFragmentOrigin
+                                        attributes:@{NSFontAttributeName: msgFont}
+                                           context:nil].size;
+    CGFloat msgHeight = MAX(ceil(textSize.height) + 2, 22);
+    CGFloat lineY = 50 + msgHeight + 14;
+    CGFloat alertHeight = lineY + 50;
+
+    // 太长就截断，避免弹窗比屏幕还高
+    CGFloat maxHeight = CGRectGetHeight(self.bounds) - 120;
+    if (alertHeight > maxHeight) {
+        alertHeight = maxHeight;
+        msgHeight = alertHeight - 50 - 14 - 50;
+        lineY = 50 + msgHeight + 14;
+    }
+
     // 全屏遮罩
     UIView *cover = [[UIView alloc] initWithFrame:self.bounds];
     cover.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4];
     [self.rootViewController.view addSubview:cover];
     self.currentAlertCover = cover;
-    
+
     // Alert 容器
-    UIView *alert = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 270, 160)];
+    UIView *alert = [[UIView alloc] initWithFrame:CGRectMake(0, 0, alertWidth, alertHeight)];
     alert.center = cover.center;
     alert.backgroundColor = [UIColor whiteColor];
     alert.layer.cornerRadius = 14;
     alert.layer.masksToBounds = YES;
     [cover addSubview:alert];
-    
+
     // 标题
-    UILabel *tLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 20, 270, 22)];
+    UILabel *tLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 18, alertWidth, 22)];
     tLabel.text = title;
     tLabel.font = [UIFont boldSystemFontOfSize:17];
     tLabel.textAlignment = NSTextAlignmentCenter;
     tLabel.textColor = [UIColor blackColor];
     [alert addSubview:tLabel];
-    
-    // 内容
-    UILabel *mLabel = [[UILabel alloc] initWithFrame:CGRectMake(15, 50, 240, 50)];
+
+    // 内容（长按可复制，诊断信息方便直接发出去）
+    UILabel *mLabel = [[UILabel alloc] initWithFrame:CGRectMake(15, 46, textWidth, msgHeight)];
     mLabel.text = message;
-    mLabel.font = [UIFont systemFontOfSize:13];
+    mLabel.font = msgFont;
     mLabel.textAlignment = NSTextAlignmentCenter;
     mLabel.textColor = [UIColor blackColor];
     mLabel.numberOfLines = 0;
+    mLabel.userInteractionEnabled = YES;
+    [mLabel addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(copyAlertText:)]];
     [alert addSubview:mLabel];
-    
+
     // 分割线
-    UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, 110, 270, 0.5)];
+    UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, lineY, alertWidth, 0.5)];
     line.backgroundColor = [UIColor lightGrayColor];
     [alert addSubview:line];
-    
+
     // 按钮
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    btn.frame = CGRectMake(0, 110.5, 270, 49.5);
+    btn.frame = CGRectMake(0, lineY + 0.5, alertWidth, alertHeight - lineY - 0.5);
     [btn setTitle:@"确定" forState:UIControlStateNormal];
     [btn.titleLabel setFont:[UIFont boldSystemFontOfSize:17]];
     [btn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
     [btn addTarget:self action:@selector(dismissCustomAlert:) forControlEvents:UIControlEventTouchUpInside];
     objc_setAssociatedObject(btn, "alert_cover", cover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [alert addSubview:btn];
-    
+
     // 动画
     cover.alpha = 0;
     alert.transform = CGAffineTransformMakeScale(1.2, 1.2);
@@ -1066,6 +1096,15 @@ static char kAccountKey;
         cover.alpha = 1;
         alert.transform = CGAffineTransformIdentity;
     }];
+}
+
+/// 长按弹窗正文：复制到剪贴板
+- (void)copyAlertText:(UILongPressGestureRecognizer *)sender {
+    if (sender.state != UIGestureRecognizerStateBegan) return;
+    if (![sender.view isKindOfClass:[UILabel class]]) return;
+    NSString *text = ((UILabel *)sender.view).text;
+    if (text.length == 0) return;
+    [UIPasteboard generalPasteboard].string = text;
 }
 
 - (void)dismissCustomAlert:(UIButton *)sender {

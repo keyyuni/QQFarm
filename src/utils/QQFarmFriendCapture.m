@@ -1,4 +1,5 @@
 #import "QQFarmFriendCapture.h"
+#import "QQFarmDiag.h"
 #import "QQFarmProtobuf.h"
 #import "QQFarmUtils.h"
 
@@ -262,6 +263,7 @@ static BOOL gUnattributedThisRun;
 
 + (void)handleWebSocketPayload:(NSData *)payload {
     if (payload.length < 12) return;
+    QQFarmDiagNote(@"frame");
     [self ensureLoaded];
 
     // 1) 登录响应：先认人，好友帧才知道该记到哪个账号
@@ -308,6 +310,7 @@ static BOOL gUnattributedThisRun;
 
     if (added == 0) return;
 
+    QQFarmDiagNote(@"friends");
     NSLog(@"[QQFarm] 好友抓取 +%ld，累计 %ld 个（%@%@）", (long)added, (long)[self capturedCount],
           method ?: @"?", complete ? @"，全量" : @"，分批");
 
@@ -317,6 +320,7 @@ static BOOL gUnattributedThisRun;
 }
 
 + (void)ingestIdentity:(QQFarmSelfIdentity *)identity {
+    QQFarmDiagNote(@"ident");
     NSString *gid = [NSString stringWithFormat:@"%lld", identity.gid];
     NSString *openId = identity.openId.length > 0 ? identity.openId : @"";
     NSString *key = [self sessionKeyForOpenId:openId gid:gid];
