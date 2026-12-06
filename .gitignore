@@ -11,3 +11,6 @@ build/
 *.dSYM/
 *.o
 *.dylib
+
+# CI 失败日志
+ci-logs/

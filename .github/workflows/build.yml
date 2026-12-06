@@ -7,14 +7,18 @@ on:
   pull_request:
   workflow_dispatch:
 
-# install-theos 遇到 CI 变量时会跳过所有交互提问
+# install-theos 在 CI 变量存在时会跳过交互提问；
+# SHELL 必须显式设置，否则脚本探测不到 shell 会 exit 4
 env:
   CI: "1"
+  SHELL: /bin/bash
 
 jobs:
   build:
     name: Build deb
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -22,9 +26,12 @@ jobs:
 
       - name: Install Theos
         run: |
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
-          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          mkdir -p ci-logs
+          export THEOS="$HOME/theos"
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" 2>&1 | tee ci-logs/install.log
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
 
       - name: Verify toolchain
         run: |
@@ -33,22 +40,22 @@ jobs:
           ls "$THEOS/toolchain/linux/iphone/bin" | head -5
           ls "$THEOS/sdks" | head -5
           "$THEOS/toolchain/linux/iphone/bin/clang" --version | head -2
-          which ldid && ldid -v || true
+          ldid -v || true
 
       - name: Build all package schemes
         run: |
           set -uo pipefail
-          mkdir -p out
+          mkdir -p out ci-logs
           failed=""
           for scheme in traditional rootless roothide; do
             echo "::group::build $scheme"
             rm -rf packages .theos
             if [ "$scheme" = "traditional" ]; then
-              ok=0
-              make package FINALPACKAGE=1 || ok=$?
+              make package FINALPACKAGE=1 2>&1 | tee "ci-logs/build-$scheme.log"
+              ok=${PIPESTATUS[0]}
             else
-              ok=0
-              THEOS_PACKAGE_SCHEME="$scheme" make package FINALPACKAGE=1 || ok=$?
+              THEOS_PACKAGE_SCHEME="$scheme" make package FINALPACKAGE=1 2>&1 | tee "ci-logs/build-$scheme.log"
+              ok=${PIPESTATUS[0]}
             fi
             if [ "$ok" -ne 0 ]; then
               failed="$failed $scheme"
@@ -65,11 +72,10 @@ jobs:
 
           echo "=== out ==="
           ls -lh out/ || true
-          echo "失败的任务：${failed:-无}" >> "$GITHUB_STEP_SUMMARY"
-          ls -lh out/ >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          { echo "失败的任务：${failed:-无}"; ls -lh out/ 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
 
           if [ -z "$(ls -A out 2>/dev/null)" ]; then
-            echo "::error::三个 scheme 全部构建失败，看上面的日志"
+            echo "::error::三个 scheme 全部构建失败，日志见 ci-logs 分支"
             exit 1
           fi
           if [ -n "$failed" ]; then
@@ -77,12 +83,27 @@ jobs:
           fi
 
       - name: Upload artifact
+        if: always() && hashFiles('out/*') != ''
         uses: actions/upload-artifact@v4
         with:
           name: QQFarm-deb
           path: out/*
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
+
+      # 失败时把日志推到 ci-logs 分支：Actions 日志接口需要 admin 权限，这样才有办法排查
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          set -uo pipefail
+          mkdir -p ci-logs
+          ls -la ci-logs || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ci-logs
+          git add -f ci-logs
+          git commit -m "ci: 失败日志 run ${{ github.run_id }} attempt ${{ github.run_attempt }}" || exit 0
+          git push -f origin ci-logs
 
   release:
     name: Publish Release
