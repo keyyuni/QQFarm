@@ -7,11 +7,12 @@ on:
   pull_request:
   workflow_dispatch:
 
-# install-theos 在 CI 变量存在时会跳过交互提问；
-# SHELL 必须显式设置，否则脚本探测不到 shell 会 exit 4
+# CI 变量让 theos 内部工具走非交互模式；SHELL 显式设置，免得脚本探测不到 shell
 env:
   CI: "1"
   SHELL: /bin/bash
+  # install-sdk 走 api.github.com，带上 token 免得踩匿名限流
+  GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
   build:
@@ -24,14 +25,44 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 不用官方 install-theos：Ubuntu 26.04 已经没有 libxml2 这个包，脚本会在 apt 阶段 exit 3。
+      # 这里手动做它那几步，依赖名按新版本调整。
       - name: Install Theos
         run: |
           set -euo pipefail
           mkdir -p ci-logs
           export THEOS="$HOME/theos"
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" 2>&1 | tee ci-logs/install.log
-          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
-          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          {
+            echo "== apt =="
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends \
+              build-essential fakeroot dpkg rsync curl perl zip git xz-utils
+            sudo apt-get install -y --no-install-recommends libxml2-dev libtinfo6 \
+              || echo "::warning::libxml2-dev / libtinfo6 装不上，继续尝试"
+
+            echo "== theos =="
+            git clone --recursive https://github.com/theos/theos.git "$THEOS"
+
+            echo "== sdk =="
+            "$THEOS/bin/install-sdk" latest
+
+            echo "== toolchain =="
+            mkdir -p "$THEOS/toolchain"
+            curl -fsSL -o /tmp/toolchain.tar.xz \
+              "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz"
+            tar -xJf /tmp/toolchain.tar.xz -C "$THEOS/toolchain/"
+
+            echo "== ldid =="
+            if ! command -v ldid >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends ldid 2>/dev/null \
+                || { curl -fsSL -o /tmp/ldid \
+                       "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64" \
+                     && sudo install -m755 /tmp/ldid /usr/local/bin/ldid; }
+            fi
+
+            echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+            echo "$THEOS/bin" >> "$GITHUB_PATH"
+          } 2>&1 | tee ci-logs/install.log
 
       - name: Verify toolchain
         run: |
