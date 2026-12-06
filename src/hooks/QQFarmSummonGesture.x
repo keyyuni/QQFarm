@@ -7,12 +7,12 @@
  * 双指双击（two-finger double tap）唤出悬浮窗，替代原来的摇一摇。
  *
  * 为什么不挂在某个视图控制器上：QQ 里的农场是小游戏/网页容器，VC 层级和生命周期
- * 都不固定，但所有触摸最终都会经过 keyWindow。挂在 window 上以两级命中：
+ * 都不固定，但所有触摸最终都会经过主窗口。挂在 window 上以两级命中：
  *
  *   - 手势放在 window：子视图（webview / 游戏层）也会把触摸算进来
  *   - cancelsTouchesInView = NO + 允许同时识别：不吃掉游戏自己的点击、拖拽、缩放
  *
- * 另外 QQ 可能换 keyWindow（小游戏全屏、切前后台），所以 makeKeyAndVisible /
+ * 另外 QQ 可能替换主窗口（小游戏全屏、切前后台），所以 makeKeyAndVisible /
  * didAddSubview 各挂一次，%ctor 里再补几次延时兜底。
  */
 
@@ -87,10 +87,10 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
 
 @end
 
-#pragma mark - 找 keyWindow 并安装
+#pragma mark - 安装手势（遍历所有可见窗口）
 
 /**
- * 不只看 keyWindow：小游戏/腾讯 SDK 可能把自己的窗口盖在上面，触摸实际落在它身上。
+ * 不只装主窗口：小游戏/腾讯 SDK 可能把自己的窗口盖在上面，触摸实际落在它身上。
  * 所以给所有可见窗口都装一份，重复触发由 0.6 秒去重挡住。
  */
 static void QQFarmInstallSummonGesture(void) {
@@ -101,7 +101,7 @@ static void QQFarmInstallSummonGesture(void) {
             [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
         }
     }
-    // 插件最低支持 iOS 14，一定走 scene，不用（已废弃的）UIApplication.keyWindow
+    // 插件最低支持 iOS 14，窗口一律从 scene 里取，避免用已废弃的全局窗口属性
     for (UIWindow *window in windows) {
         [[QQFarmGestureSummoner shared] installOnWindow:window];
     }
@@ -109,7 +109,7 @@ static void QQFarmInstallSummonGesture(void) {
 
 %hook UIWindow
 
-/** 主窗口变成 keyWindow 的常规入口 */
+/** 主窗口显示时的常规入口 */
 - (void)makeKeyAndVisible {
     %orig;
     [[QQFarmGestureSummoner shared] installOnWindow:self];
