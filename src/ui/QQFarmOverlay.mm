@@ -31,6 +31,7 @@ static NSString *QQFarmTrimmed(NSString *text) {
 @property (nonatomic, strong) UIButton *saveConfigButton;
 @property (nonatomic, strong) UIButton *closeButton;
 @property (nonatomic, strong) UIButton *addAccountButton; // 添加账号按钮
+@property (nonatomic, strong) UIButton *fetchAccountsButton; // 获取账号按钮（从服务器拉列表）
 @property (nonatomic, strong) UIScrollView *accountsScrollView; // 账号列表
 @property (nonatomic, strong) UIRefreshControl *refreshControl; // 下拉刷新控件
 @property (nonatomic, strong) UILabel *friendStatusLabel; // 设置页里的好友抓取状态
@@ -142,13 +143,28 @@ static NSString *QQFarmTrimmed(NSString *text) {
         [_refreshControl addTarget:self action:@selector(fetchAccounts) forControlEvents:UIControlEventValueChanged];
         [_accountsScrollView addSubview:_refreshControl];
 
-        // 添加账号按钮
+        // 底部两个按钮：左边「获取账号」（从服务器拉列表），右边「添加账号」（新建）
+        CGFloat actionBtnW = 135.0;
+        CGFloat actionBtnH = 35.0;
+        CGFloat actionBtnY = 260.0;
+
+        _fetchAccountsButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _fetchAccountsButton.frame = CGRectMake(10, actionBtnY, actionBtnW, actionBtnH);
+        [_fetchAccountsButton setTitle:@"获取账号" forState:UIControlStateNormal];
+        _fetchAccountsButton.backgroundColor = [UIColor systemBlueColor];
+        [_fetchAccountsButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _fetchAccountsButton.layer.cornerRadius = 8;
+        _fetchAccountsButton.titleLabel.font = [UIFont systemFontOfSize:15];
+        [_fetchAccountsButton addTarget:self action:@selector(onFetchAccountsTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_accountView addSubview:_fetchAccountsButton];
+
         _addAccountButton = [UIButton buttonWithType:UIButtonTypeSystem];
-        _addAccountButton.frame = CGRectMake(10, 260, 280, 35);
+        _addAccountButton.frame = CGRectMake(155, actionBtnY, actionBtnW, actionBtnH);
         [_addAccountButton setTitle:@"添加账号" forState:UIControlStateNormal];
         _addAccountButton.backgroundColor = [UIColor systemGreenColor];
         [_addAccountButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _addAccountButton.layer.cornerRadius = 8;
+        _addAccountButton.titleLabel.font = [UIFont systemFontOfSize:15];
         [_addAccountButton addTarget:self action:@selector(onAddAccountTapped) forControlEvents:UIControlEventTouchUpInside];
         [_accountView addSubview:_addAccountButton];
 
@@ -258,6 +274,26 @@ static NSString *QQFarmTrimmed(NSString *text) {
         [_containerView addSubview:_closeButton];
     }
     return self;
+}
+
+- (void)onFetchAccountsTapped {
+    NSString *server = QQFarmTrimmed(self.serverInput.text);
+    NSString *token = QQFarmTrimmed(self.tokenInput.text);
+    if (server.length == 0 || token.length == 0) {
+        [self showCustomAlertWithTitle:@"提示" message:@"请先到「设置」标签里填写服务器地址和 Admin Token，再点「获取账号」"];
+        return;
+    }
+
+    self.fetchAccountsButton.enabled = NO;
+    [self.fetchAccountsButton setTitle:@"获取中…" forState:UIControlStateNormal];
+    self.fetchAccountsButton.backgroundColor = [UIColor lightGrayColor];
+    [self fetchAccounts];
+}
+
+- (void)resetFetchAccountsButton {
+    self.fetchAccountsButton.enabled = YES;
+    [self.fetchAccountsButton setTitle:@"获取账号" forState:UIControlStateNormal];
+    self.fetchAccountsButton.backgroundColor = [UIColor systemBlueColor];
 }
 
 - (void)onAddAccountTapped {
@@ -757,8 +793,9 @@ static NSString *QQFarmTrimmed(NSString *text) {
 }
 
 - (void)fetchAccounts {
-    NSString *server = self.serverInput.text;
-    NSString *token = self.tokenInput.text;
+    // 手动点「获取账号」后按钮会变成「获取中…」，这里统一收尾
+    NSString *server = QQFarmTrimmed(self.serverInput.text);
+    NSString *token = QQFarmTrimmed(self.tokenInput.text);
     
     if (server.length == 0 || token.length == 0) {
         [self renderAccounts:@[]];
@@ -809,6 +846,9 @@ static NSString *QQFarmTrimmed(NSString *text) {
 }
 
 - (void)renderAccounts:(NSArray *)accounts {
+    // 不管是首次渲染还是手动「获取账号」，渲染时都把按钮恢复成可点状态
+    [self resetFetchAccountsButton];
+
     // 清除原有内容，但保留 refreshControl
     for (UIView *v in self.accountsScrollView.subviews) {
         if (v != self.refreshControl) {
@@ -818,10 +858,11 @@ static NSString *QQFarmTrimmed(NSString *text) {
     
     if (accounts.count == 0) {
         UILabel *emptyLabel = [[UILabel alloc] initWithFrame:self.accountsScrollView.bounds];
-        emptyLabel.text = @"暂无账号数据";
+        emptyLabel.text = @"服务器上还没有账号\n点下面蓝色「获取账号」刷新列表\n或点绿色「添加账号」用当前 Code 新建";
+        emptyLabel.numberOfLines = 0;
         emptyLabel.textAlignment = NSTextAlignmentCenter;
         emptyLabel.textColor = [UIColor grayColor];
-        emptyLabel.font = [UIFont systemFontOfSize:14];
+        emptyLabel.font = [UIFont systemFontOfSize:13];
         [self.accountsScrollView addSubview:emptyLabel];
         self.accountsScrollView.contentSize = self.accountsScrollView.bounds.size;
         return;
@@ -1107,7 +1148,7 @@ static NSString *QQFarmTrimmed(NSString *text) {
 - (void)onDeleteTapped:(UIButton *)sender {
     NSDictionary *acc = objc_getAssociatedObject(sender, &kAccountKey);
     NSString *title = [NSString stringWithFormat:@"删除（%@）", acc[@"name"]];
-    NSString *msg = @"是否确认删除该账号？！";
+    NSString *msg = @"会同时删掉服务端账号和任务，手机端对它的绑定也会解除；已抓到的好友 GID 保留，重新添加账号后可以再上传一次。确认删除？";
     
     [self showCustomConfirmAlertWithTitle:title message:msg confirmHandler:^{
         NSLog(@"确认删除账号: %@", acc[@"name"]);
@@ -1148,9 +1189,17 @@ static NSString *QQFarmTrimmed(NSString *text) {
                          NSString *respStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
                          [self showCustomAlertWithTitle:@"删除失败" message:[NSString stringWithFormat:@"解析错误: %@", respStr]];
                     } else if ([respDict[@"ok"] boolValue]) {
-                        [self showCustomAlertWithTitle:@"成功" message:@"账号已删除"];
+                        // 服务端删掉了，手机端还留着绑定的话，自动上传会一直往已删账号发
+                        [QQFarmFriendCapture forgetAccountId:accountId];
+                        [self showCustomAlertWithTitle:@"成功"
+                                               message:@"账号已删除。需要重新添加时，点列表下方绿色「添加账号」即可（备注可以沿用原来的名字）。"];
                     } else {
-                        NSString *errMsg = respDict[@"message"] ?: @"未知错误";
+                        NSString *errMsg = respDict[@"error"] ?: respDict[@"message"];
+                        if ([errMsg isKindOfClass:[NSDictionary class]]) errMsg = [errMsg description];
+                        if (![errMsg isKindOfClass:[NSString class]] || errMsg.length == 0) {
+                            NSInteger code = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+                            errMsg = code > 0 ? [NSString stringWithFormat:@"服务器返回 HTTP %ld", (long)code] : @"服务器返回 ok=false，但没有说明原因";
+                        }
                         [self showCustomAlertWithTitle:@"删除失败" message:errMsg];
                     }
                 }

@@ -606,6 +606,46 @@ static BOOL gUnattributedThisRun;
     [self notifyChanged];
 }
 
++ (void)forgetAccountId:(NSString *)accountId {
+    if (accountId.length == 0) return;
+    [self ensureLoaded];
+
+    NSInteger clearedSessions = 0;
+    NSInteger clearedBindings = 0;
+    NSArray<NSMutableDictionary *> *tables = @[gBindingsByOpenId, gBindingsByGid, gBindingsByCode];
+    @synchronized (self) {
+        // 1) 三张指纹表里所有指向这个账号的映射都删掉，避免删完还往老 ID 上传
+        for (NSMutableDictionary<NSString *, NSString *> *table in tables) {
+            NSMutableArray<NSString *> *staleKeys = [NSMutableArray array];
+            [table enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, BOOL *stop) {
+                if ([value isEqualToString:accountId]) [staleKeys addObject:key];
+            }];
+            clearedBindings += staleKeys.count;
+            [table removeObjectsForKeys:staleKeys];
+        }
+
+        // 2) 会话解绑：好友数据留着，pending 重置成全部待同步
+        for (NSString *key in gSessions.allKeys) {
+            NSMutableDictionary *session = gSessions[key];
+            if (![session[@"accountId"] isEqualToString:accountId]) continue;
+            [session removeObjectForKey:@"accountId"];
+            NSArray *gids = [session[@"gids"] isKindOfClass:[NSArray class]] ? session[@"gids"] : @[];
+            session[@"pending"] = @(gids.count);
+            clearedSessions++;
+        }
+
+        if ([gManualAccountId isEqualToString:accountId]) {
+            gManualAccountId = nil;
+            gManualBindAt = 0;
+        }
+    }
+
+    NSLog(@"[QQFarm] 账号 %@ 已从手机端解绑：会话 %ld 个、指纹 %ld 条", accountId,
+          (long)clearedSessions, (long)clearedBindings);
+    [self persist];
+    [self notifyChanged];
+}
+
 + (NSString *)rememberedAccountId {
     [self ensureLoaded];
     NSString *accountId = [self currentAccountId];

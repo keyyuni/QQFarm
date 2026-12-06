@@ -74,6 +74,13 @@ extern NSString *const kQQFarmFriendsUpdatedNotification;
 /// 最近一次绑定的账号 ID（当前会话优先，其次手动绑定）
 + (NSString *)rememberedAccountId;
 
+/**
+ * 服务端账号被删掉后，把手机端指向它的绑定全部抹掉。
+ * 三张指纹表（openID / GID / code）里的映射、会话上的 accountId、手动绑定都会清；
+ * 已抓到的好友 GID 保留（会话不删），并全部回到「待同步」，重新添加账号后能一次上传。
+ */
++ (void)forgetAccountId:(NSString *)accountId;
+
 /// 主动用服务端账号列表做一次匹配（读取 settings 里的服务器 / Token）
 + (void)refreshAccountBinding;
 
