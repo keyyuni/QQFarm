@@ -293,4 +293,36 @@ static BOOL QFParseGateMessage(NSData *data,
     return identity;
 }
 
+/** 前 n 字节 hex，用于诊断 */
+static NSString *QFPBHexPreview(NSData *data, NSUInteger maxBytes) {
+    if (data.length == 0) return @"空";
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    NSUInteger count = MIN(data.length, maxBytes);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:count * 2];
+    for (NSUInteger i = 0; i < count; i++) {
+        [hex appendFormat:@"%02x", bytes[i]];
+    }
+    if (data.length > count) [hex appendFormat:@"…(%luB)", (unsigned long)data.length];
+    return hex;
+}
+
++ (NSString *)debugDescribe:(NSData *)data {
+    if (data.length == 0) return @"空包";
+    NSString *head = QFPBHexPreview(data, 16);
+
+    NSString *serviceName = nil;
+    NSString *methodName = nil;
+    uint64_t errorCode = 0;
+    QFBodySlice bodySlice = { NULL, 0 };
+    if (!QFParseGateMessage(data, &serviceName, &methodName, &errorCode, &bodySlice)) {
+        return [NSString stringWithFormat:@"%@ | 非 gate 封包", head];
+    }
+    return [NSString stringWithFormat:@"%@ | %@.%@ err=%llu body=%lu",
+            head,
+            serviceName.length ? serviceName : @"?",
+            methodName.length ? methodName : @"?",
+            errorCode,
+            (unsigned long)bodySlice.len];
+}
+
 @end

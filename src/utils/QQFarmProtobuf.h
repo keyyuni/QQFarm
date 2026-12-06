@@ -50,4 +50,10 @@
  */
 + (QQFarmSelfIdentity *)identityFromGateMessage:(NSData *)data;
 
+/**
+ * 诊断用：把一个收包拆成「前若干字节 hex | service.method err= body=」。
+ * 不能当协议数据用，只为了在手机上判断「这帧到底是不是 gate 封包」。
+ */
++ (NSString *)debugDescribe:(NSData *)data;
+
 @end

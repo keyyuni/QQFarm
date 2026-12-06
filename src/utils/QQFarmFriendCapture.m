@@ -5,6 +5,10 @@
 
 NSString *const kQQFarmFriendsUpdatedNotification = @"kQQFarmFriendsUpdatedNotification";
 
+@interface QQFarmFriendCapture (PrivateIngest)
++ (BOOL)handleFriendPayload:(NSData *)payload;
+@end
+
 /** 登录前抓到的帧落在这个会话里（没有身份，也就没法匹配账号） */
 static NSString *const kQQFarmUnattributedKey = @"u:";
 
@@ -262,29 +266,61 @@ static BOOL gUnattributedThisRun;
 }
 
 + (void)handleWebSocketPayload:(NSData *)payload {
-    if (payload.length < 12) return;
+    if (payload.length < 8) return;
     QQFarmDiagNote(@"frame");
     [self ensureLoaded];
 
-    // 1) 登录响应：先认人，好友帧才知道该记到哪个账号
-    QQFarmSelfIdentity *identity = [QQFarmProtobuf identityFromGateMessage:payload];
-    if (identity) {
-        [self ingestIdentity:identity];
-        return;
+    // 头几帧留个样本：是 gate 封包还是别的东西，看 hex 头就能判断
+    if (QQFarmDiagCount(@"frame") <= 3) {
+        QQFarmDiagSetInfo(@"sample", [QQFarmProtobuf debugDescribe:payload]);
+    }
+
+    // SocketRocket 不同版本给到的可能是整帧（带 2~14 字节帧头）也可能只是 body，
+    // 这里从 0 开始按 0x0A（gate 封包 meta 字段的 tag）逐个偏移试一遍。
+    const uint8_t *bytes = (const uint8_t *)payload.bytes;
+    NSUInteger offsets[6] = {0};
+    NSInteger offsetCount = 1;
+    NSUInteger scan = MIN(payload.length, (NSUInteger)20);
+    for (NSUInteger i = 1; i < scan && offsetCount < 6; i++) {
+        if (bytes[i] == 0x0A) offsets[offsetCount++] = i;
+    }
+
+    for (NSInteger k = 0; k < offsetCount; k++) {
+        NSUInteger offset = offsets[k];
+        NSData *slice = (offset == 0)
+            ? payload
+            : [payload subdataWithRange:NSMakeRange(offset, payload.length - offset)];
+        if (slice.length < 8) continue;
+
+        // 1) 登录响应：先认人，好友帧才知道该记到哪个账号
+        QQFarmSelfIdentity *identity = [QQFarmProtobuf identityFromGateMessage:slice];
+        if (identity) {
+            [self ingestIdentity:identity];
+            return;
+        }
+
+        // 2) 好友列表
+        BOOL hasFriends = [self handleFriendPayload:slice];
+        if (hasFriends) return;
     }
 
     // 前几帧打一条日志，方便确认收包钩子是否生效
     static NSUInteger frameLogCount = 0;
     if (frameLogCount < 5) {
         frameLogCount++;
-        NSLog(@"[QQFarm] WS 收包 第 %lu 帧，长度 %lu", (unsigned long)frameLogCount, (unsigned long)payload.length);
+        NSLog(@"[QQFarm] WS 收包 第 %lu 帧，长度 %lu（未识别）", (unsigned long)frameLogCount,
+              (unsigned long)payload.length);
     }
+}
 
-    // 2) 好友列表
+/** 是好友 RPC 就把 gid 收进当前会话；返回 YES 表示这帧确实是好友数据 */
++ (BOOL)handleFriendPayload:(NSData *)payload {
     BOOL complete = NO;
     NSString *method = nil;
-    NSArray<QQFarmFriendGid *> *friends = [QQFarmProtobuf friendsFromGateMessage:payload complete:&complete method:&method];
-    if (friends.count == 0) return;
+    NSArray<QQFarmFriendGid *> *friends = [QQFarmProtobuf friendsFromGateMessage:payload
+                                                                       complete:&complete
+                                                                         method:&method];
+    if (friends.count == 0) return NO;
 
     NSInteger added = 0;
     NSString *sessionKey = nil;
@@ -308,7 +344,7 @@ static BOOL gUnattributedThisRun;
         }
     }
 
-    if (added == 0) return;
+    if (added == 0) return YES;
 
     QQFarmDiagNote(@"friends");
     NSLog(@"[QQFarm] 好友抓取 +%ld，累计 %ld 个（%@%@）", (long)added, (long)[self capturedCount],
@@ -317,6 +353,7 @@ static BOOL gUnattributedThisRun;
     [self persist];
     [self notifyChanged];
     [self scheduleAutoUpload];
+    return YES;
 }
 
 + (void)ingestIdentity:(QQFarmSelfIdentity *)identity {

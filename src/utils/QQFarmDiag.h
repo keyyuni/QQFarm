@@ -14,8 +14,14 @@ extern "C" {
  *
  * 键名约定：
  *   create.sr / create.ns          SRWebSocket / NSURLSessionWebSocketTask 创建次数
- *   recv.srMessage / recv.srFrame / recv.wsTask   三个收包钩子的命中次数
+ *   recv.srFrame / recv.srPayload / recv.srMessage / recv.delegate / recv.wsTask
+ *                                  各收包钩子的命中次数（帧 / 帧里取到数据 / 消息 / 代理 / 原生）
  *   frame / ident / friends       交给 QQFarmFriendCapture 后：收帧 / 认出登录 / 认出好友
+ *
+ * 一次性信息：
+ *   mount          挂载结果摘要
+ *   mount.frameSel 实际挂上的帧方法名
+ *   sample         头几帧的 hex 头 + 解析出的 RPC 名（判断是不是 gate 封包）
  */
 void QQFarmDiagReset(void);
 

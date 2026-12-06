@@ -1064,15 +1064,34 @@ static char kAccountKey;
     [alert addSubview:tLabel];
 
     // 内容（长按可复制，诊断信息方便直接发出去）
-    UILabel *mLabel = [[UILabel alloc] initWithFrame:CGRectMake(15, 46, textWidth, msgHeight)];
-    mLabel.text = message;
-    mLabel.font = msgFont;
-    mLabel.textAlignment = NSTextAlignmentCenter;
-    mLabel.textColor = [UIColor blackColor];
-    mLabel.numberOfLines = 0;
-    mLabel.userInteractionEnabled = YES;
-    [mLabel addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(copyAlertText:)]];
-    [alert addSubview:mLabel];
+    UIView *messageView = nil;
+    if (message.length > 160) {
+        // 诊断文本行数会超过屏幕上限，用可滚动的文本视图，既不裁内容也能选中复制
+        UITextView *textView = [[UITextView alloc] initWithFrame:CGRectMake(15, 46, textWidth, msgHeight)];
+        textView.text = message;
+        textView.font = msgFont;
+        textView.textAlignment = NSTextAlignmentCenter;
+        textView.textColor = [UIColor blackColor];
+        textView.backgroundColor = [UIColor clearColor];
+        textView.editable = NO;
+        textView.selectable = YES;
+        textView.scrollEnabled = YES;
+        textView.textContainerInset = UIEdgeInsetsMake(0, 0, 6, 0);
+        textView.textContainer.lineFragmentPadding = 0;
+        textView.showsVerticalScrollIndicator = YES;
+        messageView = textView;
+    } else {
+        UILabel *mLabel = [[UILabel alloc] initWithFrame:CGRectMake(15, 46, textWidth, msgHeight)];
+        mLabel.text = message;
+        mLabel.font = msgFont;
+        mLabel.textAlignment = NSTextAlignmentCenter;
+        mLabel.textColor = [UIColor blackColor];
+        mLabel.numberOfLines = 0;
+        mLabel.userInteractionEnabled = YES;
+        [mLabel addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(copyAlertText:)]];
+        messageView = mLabel;
+    }
+    [alert addSubview:messageView];
 
     // 分割线
     UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, lineY, alertWidth, 0.5)];
