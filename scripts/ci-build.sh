@@ -19,6 +19,9 @@ for scheme in traditional rootless; do
   # 以「有没有产出 deb」为准，make 的退出码有时会被退化处理掩盖
   if compgen -G "packages/*.deb" >/dev/null; then
     for f in packages/*.deb; do
+      echo "--- $(basename "$f") ---"
+      dpkg-deb -I "$f" | sed -n '1,15p' || true
+      dpkg-deb -c "$f" | sed -n '1,15p' || true
       cp "$f" "out/${scheme}-$(basename "$f")"
     done
     find .theos/obj -name "QQFarm.dylib" -exec cp {} "out/${scheme}-QQFarm.dylib" \; 2>/dev/null || true
