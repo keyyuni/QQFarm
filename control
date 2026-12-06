@@ -1,9 +1,9 @@
 Package: com.i80k.qqfarm
 Name: QQFarm
 Depends: mobilesubstrate, firmware (>= 14.0)
-Version: 1.3.2
+Version: 1.3.3
 Architecture: iphoneos-arm
-Description: QQ 经典农场 code / 好友 GID 抓取 + 账号自动匹配插件（双指双击唤出，含抓包诊断）
+Description: QQ 经典农场 code / 好友 GID 抓取 + 账号自动匹配插件（双指双击唤出，服务器地址历史，含抓包诊断）
 Maintainer: 佚名
 Author: 佚名
 Section: Tweaks

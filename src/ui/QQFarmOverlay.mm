@@ -25,9 +25,19 @@ static char kAccountKey;
 @property (nonatomic, strong) UILabel *friendStatusLabel; // 设置页里的好友抓取状态
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UILabel *> *friendLabels; // 账号卡片里的好友行
 @property (nonatomic, weak) UIView *currentAlertCover; // 当前显示的 Alert 遮罩
+@property (nonatomic, strong) UIButton *serverHistoryButton; // 服务器地址历史
+@property (nonatomic, strong) UIView *serverHistoryPanel;    // 历史记录面板（遮罩+列表）
+@property (nonatomic, strong) NSArray<NSString *> *serverHistorySnapshot; // 面板上展示的那一份
 - (NSString *)friendStatusText;
 - (NSString *)friendRowTextForAccount:(NSString *)accountId;
 - (void)copyAlertText:(UILongPressGestureRecognizer *)sender;
+- (NSArray<NSString *> *)serverHistory;
+- (void)rememberServer:(NSString *)server;
+- (void)onServerHistoryTapped;
+- (void)showServerHistoryPanel:(NSArray<NSString *> *)history;
+- (void)onHistoryRowTapped:(UIButton *)sender;
+- (void)onClearServerHistoryTapped;
+- (void)hideServerHistoryPanel;
 @end
 
 @implementation QQFarmOverlay
@@ -133,7 +143,7 @@ static char kAccountKey;
         [_settingsView addSubview:_serverLabel];
 
         // 服务器输入框
-        _serverInput = [[UITextField alloc] initWithFrame:CGRectMake(80, 20, 200, 30)];
+        _serverInput = [[UITextField alloc] initWithFrame:CGRectMake(80, 20, 160, 30)];
         _serverInput.borderStyle = UITextBorderStyleRoundedRect;
         _serverInput.placeholder = @"请输入服务器地址";
         _serverInput.font = [UIFont systemFontOfSize:14];
@@ -141,6 +151,17 @@ static char kAccountKey;
         _serverInput.autocapitalizationType = UITextAutocapitalizationTypeNone;
         _serverInput.autocorrectionType = UITextAutocorrectionTypeNo;
         [_settingsView addSubview:_serverInput];
+
+        // 服务器历史记录按钮（保存过的地址会留在这里，点一下可选）
+        _serverHistoryButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _serverHistoryButton.frame = CGRectMake(244, 20, 36, 30);
+        [_serverHistoryButton setTitle:@"历史" forState:UIControlStateNormal];
+        _serverHistoryButton.titleLabel.font = [UIFont systemFontOfSize:12];
+        _serverHistoryButton.backgroundColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+        [_serverHistoryButton setTitleColor:[UIColor darkGrayColor] forState:UIControlStateNormal];
+        _serverHistoryButton.layer.cornerRadius = 6;
+        [_serverHistoryButton addTarget:self action:@selector(onServerHistoryTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_settingsView addSubview:_serverHistoryButton];
 
         // Token 标签
         _tokenLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 70, 60, 30)];
@@ -470,12 +491,178 @@ static char kAccountKey;
 }
 
 - (void)hide {
+    [self hideServerHistoryPanel];
+    [self endEditing:YES];
     [UIView animateWithDuration:0.2 animations:^{
         self.alpha = 0;
     } completion:^(BOOL finished) {
         self.hidden = YES;
         self.alpha = 1; // 重置 alpha 以便下次显示
     }];
+}
+
+#pragma mark - 服务器地址历史
+
+static NSString *const kQQFarmServerHistoryKey = @"QQFarmServerHistory";
+static const NSUInteger kQQFarmServerHistoryLimit = 8;
+
+/** 去掉首尾空格，空串返回 nil */
+static NSString *QQFarmTrimmed(NSString *text) {
+    if (![text isKindOfClass:[NSString class]]) return nil;
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length > 0 ? trimmed : nil;
+}
+
+/** 历史按「最近保存」排在最前；顺带把配置文件里的当前地址补进来，老用户升级后也能看到 */
+- (NSArray<NSString *> *)serverHistory {
+    NSMutableArray<NSString *> *history = [NSMutableArray array];
+
+    id saved = [[NSUserDefaults standardUserDefaults] objectForKey:kQQFarmServerHistoryKey];
+    if ([saved isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)saved) {
+            NSString *server = QQFarmTrimmed(item);
+            if (server && ![history containsObject:server]) {
+                [history addObject:server];
+            }
+        }
+    }
+
+    NSString *current = QQFarmTrimmed([self loadConfig][@"QQFarmServer"]);
+    if (current && ![history containsObject:current]) {
+        [history addObject:current];
+    }
+    return history;
+}
+
+/** 保存配置时调用：置顶、去重、最多留 8 条 */
+- (void)rememberServer:(NSString *)server {
+    NSString *trimmed = QQFarmTrimmed(server);
+    if (!trimmed) return;
+
+    NSMutableArray<NSString *> *history = [[self serverHistory] mutableCopy];
+    [history removeObject:trimmed];
+    [history insertObject:trimmed atIndex:0];
+    while (history.count > kQQFarmServerHistoryLimit) {
+        [history removeLastObject];
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:history forKey:kQQFarmServerHistoryKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+
+- (void)onServerHistoryTapped {
+    [self endEditing:YES];
+    NSArray<NSString *> *history = [self serverHistory];
+    if (history.count == 0) {
+        [self showCustomAlertWithTitle:@"服务器历史"
+                               message:@"还没有记录。保存过一次服务器地址后，这里会留下历史，下次点「历史」就能一键切换。"];
+        return;
+    }
+    [self showServerHistoryPanel:history];
+}
+
+- (void)showServerHistoryPanel:(NSArray<NSString *> *)history {
+    [self hideServerHistoryPanel];
+    self.serverHistorySnapshot = history;
+
+    CGFloat containerW = CGRectGetWidth(self.containerView.bounds);
+    CGFloat containerH = CGRectGetHeight(self.containerView.bounds);
+
+    UIView *cover = [[UIView alloc] initWithFrame:self.containerView.bounds];
+    cover.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+    cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    cover.layer.cornerRadius = 12; // 跟着卡片圆角走，不然四角会露出直角
+    cover.layer.masksToBounds = YES;
+    [self.containerView addSubview:cover];
+    self.serverHistoryPanel = cover;
+
+    CGFloat panelW = 260;
+    CGFloat rowH = 36;
+    CGFloat headerH = 34;
+    CGFloat footerH = 40;
+    NSInteger visibleRows = MIN((NSInteger)history.count, 6);
+    CGFloat listH = visibleRows * rowH;
+    CGFloat panelH = headerH + listH + footerH + 6;
+
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake((containerW - panelW) / 2,
+                                                             (containerH - panelH) / 2,
+                                                             panelW, panelH)];
+    panel.backgroundColor = [UIColor whiteColor];
+    panel.layer.cornerRadius = 12;
+    panel.layer.masksToBounds = YES;
+    [cover addSubview:panel];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(0, 8, panelW, 22)];
+    title.text = @"选择服务器地址";
+    title.font = [UIFont boldSystemFontOfSize:14];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.textColor = [UIColor blackColor];
+    [panel addSubview:title];
+
+    UIScrollView *list = [[UIScrollView alloc] initWithFrame:CGRectMake(0, headerH, panelW, listH)];
+    list.contentSize = CGSizeMake(panelW, history.count * rowH);
+    list.showsVerticalScrollIndicator = history.count > (NSUInteger)visibleRows;
+    list.alwaysBounceVertical = NO;
+    [panel addSubview:list];
+
+    NSString *current = QQFarmTrimmed(self.serverInput.text);
+    for (NSUInteger i = 0; i < history.count; i++) {
+        NSString *server = history[i];
+        BOOL isCurrent = [server isEqualToString:current ?: @""];
+
+        UIButton *row = [UIButton buttonWithType:UIButtonTypeSystem];
+        row.frame = CGRectMake(10, i * rowH, panelW - 20, rowH - 1);
+        row.tag = (NSInteger)i;
+        row.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        row.titleLabel.font = [UIFont systemFontOfSize:13];
+        row.titleLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        [row setTitle:(isCurrent ? [server stringByAppendingString:@"  ✓"] : server) forState:UIControlStateNormal];
+        [row setTitleColor:(isCurrent ? [UIColor systemBlueColor] : [UIColor darkTextColor]) forState:UIControlStateNormal];
+        [row addTarget:self action:@selector(onHistoryRowTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [list addSubview:row];
+
+        UIView *line = [[UIView alloc] initWithFrame:CGRectMake(10, i * rowH + rowH - 1, panelW - 20, 0.5)];
+        line.backgroundColor = [UIColor colorWithWhite:0.9 alpha:1.0];
+        [list addSubview:line];
+    }
+
+    UIButton *clearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    clearBtn.frame = CGRectMake(10, headerH + listH + 4, panelW / 2 - 15, 32);
+    [clearBtn setTitle:@"清空历史" forState:UIControlStateNormal];
+    [clearBtn setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
+    clearBtn.titleLabel.font = [UIFont systemFontOfSize:13];
+    [clearBtn addTarget:self action:@selector(onClearServerHistoryTapped) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:clearBtn];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.frame = CGRectMake(panelW / 2 + 5, headerH + listH + 4, panelW / 2 - 15, 32);
+    [cancelBtn setTitle:@"取消" forState:UIControlStateNormal];
+    [cancelBtn setTitleColor:[UIColor grayColor] forState:UIControlStateNormal];
+    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:13];
+    [cancelBtn addTarget:self action:@selector(hideServerHistoryPanel) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:cancelBtn];
+}
+
+- (void)hideServerHistoryPanel {
+    if (self.serverHistoryPanel) {
+        [self.serverHistoryPanel removeFromSuperview];
+        self.serverHistoryPanel = nil;
+    }
+    self.serverHistorySnapshot = nil;
+}
+
+- (void)onHistoryRowTapped:(UIButton *)sender {
+    NSArray<NSString *> *history = self.serverHistorySnapshot;
+    if (sender.tag < 0 || sender.tag >= (NSInteger)history.count) return;
+    self.serverInput.text = history[(NSUInteger)sender.tag];
+    [self hideServerHistoryPanel];
+}
+
+- (void)onClearServerHistoryTapped {
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kQQFarmServerHistoryKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    [self hideServerHistoryPanel];
+    // 当前正在用的地址重新记一条，避免清完就彻底看不见了
+    [self rememberServer:self.serverInput.text];
 }
 
 - (void)saveSettings {
@@ -488,6 +675,7 @@ static char kAccountKey;
     };
     
     [config writeToFile:[self configFilePath] atomically:YES];
+    [self rememberServer:server]; // 服务器地址留个历史，下次点「历史」直接选
     
     // 按钮提示已保存
     NSString *originalTitle = [self.saveConfigButton titleForState:UIControlStateNormal];
