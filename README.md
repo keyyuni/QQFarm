@@ -53,20 +53,21 @@ make install
 
 1. 把代码推到 GitHub（`main` / `master` 分支）。
 2. 打开仓库的 **Actions** 页，等 `Build Tweak` 跑完。
-3. 在对应运行记录的 **Artifacts** 里下载 `QQFarm-traditional` / `QQFarm-rootless` / `QQFarm-roothide`，解压后就是 `.deb`（顺带还有 `QQFarm.dylib`）。
+3. 在对应运行记录的 **Artifacts** 里下载 `QQFarm-deb`，解压后得到 `traditional` / `rootless` 两个 `.deb`（顺带还有对应的 `QQFarm.dylib`）。
 4. 也可以手动触发：Actions → Build Tweak → **Run workflow**。
 
-三个包对应不同的越狱环境，装之前先确认自己属于哪种：
+两个包对应不同的越狱环境，装之前先确认自己属于哪种：
 
 | 包 | 适用环境 | 安装路径 |
 | --- | --- | --- |
 | `traditional` | 传统 rootful 越狱（unc0ver / checkra1n 等，有 `/Library` 可写根） | `/Library/MobileSubstrate/DynamicLibraries` |
 | `rootless` | Dopamine / palera1n rootless（无根，文件在 `/var/jb`） | `/var/jb/Library/...` |
-| `roothide` | roothide Bootstrap 环境 | `var/jb` 虚拟根 |
 
-> 打 tag（例如 `git tag v1.2.0 && git push --tags`）会额外自动建 Release，把三个 `.deb` 都挂上去，方便直接在手机上用 Sileo / Filza 下载安装。
+> `roothide` 打不了：Theos 本体没有这个 package scheme（那是 roothide 自己维护的 fork），CI 里只跑前两个。
+> 打 tag（例如 `git tag v1.2.0 && git push --tags`）会额外自动建 Release，把 `.deb` 都挂上去，方便直接在手机上用 Sileo / Filza 下载安装。
+> 构建失败时 CI 会把 install/build 日志推到 `ci-logs` 分支，方便排查（Actions 日志接口需要仓库 admin 权限，匿名读不到）。
 
-也可以直接用别人/自己搭的 Linux 或 macOS 机器，只要装好 Theos（`git clone --recursive https://github.com/theos/theos.git ~/theos`，再把 `theos/sdks` 放进去），`./build.sh all` 一样能出三个包。
+也可以直接用别人/自己搭的 Linux 或 macOS 机器，装好 Theos 后 `./build.sh` 一样能出包。
 
 ## 使用说明
 

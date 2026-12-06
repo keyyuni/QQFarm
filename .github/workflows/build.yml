@@ -75,46 +75,11 @@ jobs:
 
       - name: Build all package schemes
         run: |
-          set -uo pipefail
-          mkdir -p out ci-logs
-          failed=""
-          for scheme in traditional rootless roothide; do
-            echo "::group::build $scheme"
-            rm -rf packages .theos
-            if [ "$scheme" = "traditional" ]; then
-              make package FINALPACKAGE=1 2>&1 | tee "ci-logs/build-$scheme.log"
-              ok=${PIPESTATUS[0]}
-            else
-              THEOS_PACKAGE_SCHEME="$scheme" make package FINALPACKAGE=1 2>&1 | tee "ci-logs/build-$scheme.log"
-              ok=${PIPESTATUS[0]}
-            fi
-            if [ "$ok" -ne 0 ]; then
-              failed="$failed $scheme"
-              echo "::warning::$scheme 构建失败（exit=$ok）"
-            else
-              for f in packages/*.deb; do
-                [ -e "$f" ] || continue
-                cp "$f" "out/${scheme}-$(basename "$f")"
-              done
-              find .theos/obj -name "QQFarm.dylib" -exec cp {} "out/${scheme}-QQFarm.dylib" \; 2>/dev/null || true
-            fi
-            echo "::endgroup::"
-          done
-
-          echo "=== out ==="
-          ls -lh out/ || true
-          { echo "失败的任务：${failed:-无}"; ls -lh out/ 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ -z "$(ls -A out 2>/dev/null)" ]; then
-            echo "::error::三个 scheme 全部构建失败，日志见 ci-logs 分支"
-            exit 1
-          fi
-          if [ -n "$failed" ]; then
-            echo "::warning::部分 scheme 失败:$failed"
-          fi
+          set -o pipefail
+          bash scripts/ci-build.sh 2>&1 | tee ci-logs/build-all.log
 
       - name: Upload artifact
-        if: always() && hashFiles('out/*') != ''
+        if: always() && hashFiles('out/**') != ''
         uses: actions/upload-artifact@v4
         with:
           name: QQFarm-deb
