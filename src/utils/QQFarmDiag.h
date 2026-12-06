@@ -1,5 +1,11 @@
 #import <Foundation/Foundation.h>
 
+// 悬浮窗是 .mm（Objective-C++），不加 extern "C" 这些 C 函数会被按 C++ 名字改编，
+// 链接时对不上 QQFarmDiag.m 里的 C 符号。
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * 抓包链路诊断计数器。
  *
@@ -9,7 +15,6 @@
  * 键名约定：
  *   create.sr / create.ns          SRWebSocket / NSURLSessionWebSocketTask 创建次数
  *   recv.srMessage / recv.srFrame / recv.wsTask   三个收包钩子的命中次数
- *   tcp.bytes                     recv() 层面收到的字节数
  *   frame / ident / friends       交给 QQFarmFriendCapture 后：收帧 / 认出登录 / 认出好友
  */
 void QQFarmDiagReset(void);
@@ -24,3 +29,7 @@ NSString *QQFarmDiagInfo(NSString *key);
 
 /// 拼成可直接显示的诊断文本（多行，给悬浮窗弹窗用）
 NSString *QQFarmDiagText(void);
+
+#ifdef __cplusplus
+}
+#endif
