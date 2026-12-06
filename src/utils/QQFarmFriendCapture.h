@@ -55,6 +55,9 @@ extern NSString *const kQQFarmFriendsUpdatedNotification;
 /// 当前登录会话的昵称 / GID 描述，例如「张三 · GID 1000123」；未知返回 nil
 + (NSString *)currentSelfDescription;
 
+/// 当前登录会话里抓到的人物昵称（不含 GID 后缀），用于「添加账号」的备注默认值
++ (NSString *)currentSelfName;
+
 /// 手机端为某个账号记录到的农场 GID（匹配上的那个会话自己的 GID）；未知返回 nil
 + (NSString *)selfGidForAccount:(NSString *)accountId;
 

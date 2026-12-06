@@ -528,6 +528,21 @@ static BOOL gUnattributedThisRun;
     return nil;
 }
 
++ (NSString *)currentSelfName {
+    [self ensureLoaded];
+    @synchronized (self) {
+        NSDictionary *session = gCurrentSessionKey ? gSessions[gCurrentSessionKey] : nil;
+        NSString *name = [session[@"name"] isKindOfClass:[NSString class]] ? session[@"name"] : nil;
+        if (name.length > 0) return name;
+        // 没有「当前会话」时，退一步用最近一个有名字的会话（比如刚登录完还没标记当前）
+        for (NSString *key in gSessions) {
+            NSString *candidate = gSessions[key][@"name"];
+            if ([candidate isKindOfClass:[NSString class]] && candidate.length > 0) return candidate;
+        }
+    }
+    return nil;
+}
+
 + (NSString *)selfGidForAccount:(NSString *)accountId {
     if (accountId.length == 0) return nil;
     [self ensureLoaded];

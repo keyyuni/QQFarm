@@ -6,6 +6,17 @@
 
 static char kAccountKey;
 
+static NSString *const kQQFarmServerHistoryKey = @"QQFarmServerHistory";
+static const NSUInteger kQQFarmServerHistoryLimit = 8;
+
+/** 去掉首尾空格，空串返回 nil */
+static NSString *QQFarmTrimmed(NSString *text) {
+    if (![text isKindOfClass:[NSString class]]) return nil;
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length > 0 ? trimmed : nil;
+}
+
+
 @interface QQFarmOverlay () <UITextFieldDelegate>
 @property (nonatomic, strong) UIView *containerView;
 @property (nonatomic, strong) UIButton *tabAccountBtn;
@@ -28,9 +39,20 @@ static char kAccountKey;
 @property (nonatomic, strong) UIButton *serverHistoryButton; // 服务器地址历史
 @property (nonatomic, strong) UIView *serverHistoryPanel;    // 历史记录面板（遮罩+列表）
 @property (nonatomic, strong) NSArray<NSString *> *serverHistorySnapshot; // 面板上展示的那一份
+@property (nonatomic, copy) void (^inputAlertHandler)(NSString *input); // 输入框弹窗的回调
+@property (nonatomic, weak) UITextField *inputAlertField;                  // 输入框弹窗里的输入框
 - (NSString *)friendStatusText;
 - (NSString *)friendRowTextForAccount:(NSString *)accountId;
 - (void)copyAlertText:(UILongPressGestureRecognizer *)sender;
+- (void)showCustomInputAlertWithTitle:(NSString *)title
+                              message:(NSString *)message
+                          placeholder:(NSString *)placeholder
+                                 text:(NSString *)text
+                              handler:(void (^)(NSString *input))handler;
+- (void)addAccountWithName:(NSString *)name
+                      code:(NSString *)code
+                    server:(NSString *)server
+                     token:(NSString *)token;
 - (NSArray<NSString *> *)serverHistory;
 - (void)rememberServer:(NSString *)server;
 - (void)onServerHistoryTapped;
@@ -239,89 +261,126 @@ static char kAccountKey;
 }
 
 - (void)onAddAccountTapped {
-    NSLog(@"添加账号");
-    
     NSString *code = [QQFarmUtils getLastCapturedCode];
     if (!code || code.length == 0) {
-        [self showCustomAlertWithTitle:@"错误" message:@"未获取到 Code，请先抓取 Code"];
+        [self showCustomAlertWithTitle:@"错误" message:@"未获取到 Code，请先抓到 Code 再添加"];
         return;
     }
-    
-    [self showCustomConfirmAlertWithTitle:@"添加账号" message:@"是否将当前 Code 添加为新账号？" confirmHandler:^{
-        NSString *server = self.serverInput.text;
-        NSString *token = self.tokenInput.text;
-        
-        if (!server || server.length == 0) {
-            [self showCustomAlertWithTitle:@"错误" message:@"请先配置服务器地址"];
+
+    NSString *server = QQFarmTrimmed(self.serverInput.text);
+    if (server.length == 0) {
+        [self showCustomAlertWithTitle:@"错误" message:@"请先到「设置」标签里填服务器地址"];
+        return;
+    }
+
+    // 服务端 POST /api/accounts 要求 name 非空（空串会直接 400「账号备注不能为空」）
+    NSString *defaultName = [QQFarmFriendCapture currentSelfName];
+    if (defaultName.length == 0) {
+        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"MMdd-HHmm";
+        defaultName = [NSString stringWithFormat:@"农场账号 %@", [formatter stringFromDate:[NSDate date]]];
+    }
+
+    NSString *token = self.tokenInput.text ?: @"";
+    __weak typeof(self) weakSelf = self;
+    [self showCustomInputAlertWithTitle:@"添加账号"
+                               message:@"给这个账号起个备注（服务端必填）。备注和已有账号重名时，会被当作「重新登录」而不是新建。"
+                           placeholder:@"例如：主号"
+                                  text:defaultName
+                               handler:^(NSString *name) {
+        if (name.length == 0) {
+            [weakSelf showCustomAlertWithTitle:@"添加失败" message:@"账号备注不能为空"];
             return;
         }
-        
-        // 构建请求参数
-        NSDictionary *params = @{
-            @"name": @"",
-            @"code": code,
-            @"platform": @"qq",
-            @"loginType": @"manual"
-        };
-        
-        // 处理 URL
-        NSString *baseUrl = server;
-        if ([baseUrl hasSuffix:@"/"]) {
-            baseUrl = [baseUrl substringToIndex:baseUrl.length - 1];
-        }
-        NSString *urlString = [NSString stringWithFormat:@"%@/api/accounts", baseUrl];
-        NSURL *url = [NSURL URLWithString:urlString];
-        
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-        request.HTTPMethod = @"POST";
-        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-        if (token && token.length > 0) {
-            [request setValue:token forHTTPHeaderField:@"x-admin-token"];
-        }
-        
-        NSError *jsonError;
-        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:params options:0 error:&jsonError];
-        if (jsonError) {
-            [self showCustomAlertWithTitle:@"错误" message:@"构建请求数据失败"];
-            return;
-        }
-        request.HTTPBody = jsonData;
-        
-        NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (error) {
-                    [self showCustomAlertWithTitle:@"添加失败" message:error.localizedDescription];
-                } else {
-                    NSError *jsonError;
-                    NSDictionary *respDict = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError];
-                    if (jsonError) {
-                         NSString *respStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-                         [self showCustomAlertWithTitle:@"添加失败" message:[NSString stringWithFormat:@"解析错误: %@", respStr]];
-                    } else if ([respDict[@"ok"] boolValue]) {
-                        // 新建账号后绑定 ID，并把已抓取的好友一并上传
-                        NSDictionary *respData = [respDict[@"data"] isKindOfClass:[NSDictionary class]] ? respDict[@"data"] : nil;
-                        NSArray *accountList = [respData[@"accounts"] isKindOfClass:[NSArray class]] ? respData[@"accounts"] : nil;
-                        NSDictionary *newAccount = accountList.count > 0 ? accountList.lastObject : nil;
-                        NSString *newAccountId = newAccount[@"id"] ? [NSString stringWithFormat:@"%@", newAccount[@"id"]] : @"";
-                        if (newAccountId.length > 0) {
-                            [QQFarmFriendCapture rememberAccountId:newAccountId];
-                            if ([QQFarmFriendCapture capturedCount] > 0) {
-                                [QQFarmFriendCapture uploadToAccount:newAccountId completion:nil];
-                            }
-                        }
-                        [self showCustomAlertWithTitle:@"成功" message:@"账号添加成功"];
-                    } else {
-                        NSString *errMsg = respDict[@"message"] ?: @"未知错误";
-                        [self showCustomAlertWithTitle:@"添加失败" message:errMsg];
+        [weakSelf addAccountWithName:name code:code server:server token:token];
+    }];
+}
+
+- (void)addAccountWithName:(NSString *)name
+                      code:(NSString *)code
+                    server:(NSString *)server
+                     token:(NSString *)token {
+    NSString *baseUrl = server;
+    if ([baseUrl hasSuffix:@"/"]) {
+        baseUrl = [baseUrl substringToIndex:baseUrl.length - 1];
+    }
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/api/accounts", baseUrl]];
+    if (!url) {
+        [self showCustomAlertWithTitle:@"添加失败" message:@"服务器地址格式不对，检查一下有没有写 http://"];
+        return;
+    }
+
+    NSDictionary *params = @{
+        @"name": name,
+        @"code": code,
+        @"platform": @"qq",
+        @"loginType": @"manual"
+    };
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = @"POST";
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    if (token.length > 0) {
+        [request setValue:token forHTTPHeaderField:@"x-admin-token"];
+    }
+
+    NSError *jsonError = nil;
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:params options:0 error:&jsonError];
+    if (jsonError || !jsonData) {
+        [self showCustomAlertWithTitle:@"添加失败" message:@"构建请求数据失败"];
+        return;
+    }
+    request.HTTPBody = jsonData;
+
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        NSString *rawBody = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                [self showCustomAlertWithTitle:@"添加失败" message:error.localizedDescription ?: @"网络请求失败"];
+                return;
+            }
+
+            id json = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+            NSDictionary *respDict = [json isKindOfClass:[NSDictionary class]] ? json : nil;
+            if (!respDict) {
+                NSString *snippet = rawBody.length > 160 ? [[rawBody substringToIndex:160] stringByAppendingString:@"…"] : rawBody;
+                NSString *message = status > 0
+                    ? [NSString stringWithFormat:@"HTTP %ld：%@", (long)status, snippet.length > 0 ? snippet : @"返回不是 JSON"]
+                    : (snippet.length > 0 ? snippet : @"服务器没有返回内容");
+                [self showCustomAlertWithTitle:@"添加失败" message:message];
+                [self fetchAccounts];
+                return;
+            }
+
+            if ([respDict[@"ok"] boolValue]) {
+                // 新建账号后绑定 ID，并把已抓取的好友一并上传
+                NSDictionary *respData = [respDict[@"data"] isKindOfClass:[NSDictionary class]] ? respDict[@"data"] : nil;
+                NSArray *accountList = [respData[@"accounts"] isKindOfClass:[NSArray class]] ? respData[@"accounts"] : nil;
+                NSDictionary *newAccount = accountList.count > 0 ? accountList.lastObject : nil;
+                NSString *newAccountId = newAccount[@"id"] ? [NSString stringWithFormat:@"%@", newAccount[@"id"]] : @"";
+                if (newAccountId.length > 0) {
+                    [QQFarmFriendCapture rememberAccountId:newAccountId];
+                    if ([QQFarmFriendCapture capturedCount] > 0) {
+                        [QQFarmFriendCapture uploadToAccount:newAccountId completion:nil];
                     }
                 }
-                
-                // 无论成功失败，都刷新列表
-                [self fetchAccounts];
-            });
-        }];
-        [task resume];
+                [self showCustomAlertWithTitle:@"成功" message:[NSString stringWithFormat:@"账号「%@」已添加", name]];
+            } else {
+                // 服务端错误字段叫 error（也有部分接口用 message），两个都看，别再无脑「未知错误」
+                NSString *errMsg = respDict[@"error"] ?: respDict[@"message"];
+                if ([errMsg isKindOfClass:[NSDictionary class]]) errMsg = [errMsg description];
+                if (![errMsg isKindOfClass:[NSString class]] || errMsg.length == 0) {
+                    errMsg = status > 0 ? [NSString stringWithFormat:@"服务器返回 HTTP %ld", (long)status] : @"服务器返回 ok=false，但没有说明原因";
+                }
+                [self showCustomAlertWithTitle:@"添加失败" message:errMsg];
+            }
+
+            [self fetchAccounts];
+        });
     }];
+    [task resume];
 }
 
 - (void)onTabChanged:(UIButton *)sender {
@@ -502,16 +561,6 @@ static char kAccountKey;
 }
 
 #pragma mark - 服务器地址历史
-
-static NSString *const kQQFarmServerHistoryKey = @"QQFarmServerHistory";
-static const NSUInteger kQQFarmServerHistoryLimit = 8;
-
-/** 去掉首尾空格，空串返回 nil */
-static NSString *QQFarmTrimmed(NSString *text) {
-    if (![text isKindOfClass:[NSString class]]) return nil;
-    NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    return trimmed.length > 0 ? trimmed : nil;
-}
 
 /** 历史按「最近保存」排在最前；顺带把配置文件里的当前地址补进来，老用户升级后也能看到 */
 - (NSArray<NSString *> *)serverHistory {
@@ -1201,6 +1250,139 @@ static NSString *QQFarmTrimmed(NSString *text) {
         handler();
     }
     [self dismissCustomAlert:sender];
+}
+
+/**
+ * 带输入框的弹窗（iOS 原生 alert + textField 那种，但我们自己画，避免非 keyWindow 上系统弹窗出问题）。
+ * 用于「添加账号」时填备注——服务端 POST /api/accounts 的 name 必填。
+ */
+- (void)showCustomInputAlertWithTitle:(NSString *)title
+                              message:(NSString *)message
+                          placeholder:(NSString *)placeholder
+                                 text:(NSString *)text
+                              handler:(void (^)(NSString *input))handler {
+    if (self.currentAlertCover) {
+        [self.currentAlertCover removeFromSuperview];
+    }
+    self.inputAlertHandler = handler;
+
+    CGFloat alertWidth = 285;
+    CGFloat textWidth = alertWidth - 30;
+    UIFont *msgFont = [UIFont systemFontOfSize:12];
+    CGSize msgSize = [message boundingRectWithSize:CGSizeMake(textWidth, MAXFLOAT)
+                                           options:NSStringDrawingUsesLineFragmentOrigin
+                                        attributes:@{NSFontAttributeName: msgFont}
+                                           context:nil].size;
+    CGFloat msgHeight = MAX(ceil(msgSize.height), 16);
+
+    CGFloat msgY = 42;
+    CGFloat fieldY = msgY + msgHeight + 12;
+    CGFloat lineY = fieldY + 34 + 14;
+    CGFloat alertHeight = lineY + 48;
+
+    UIView *cover = [[UIView alloc] initWithFrame:self.bounds];
+    cover.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4];
+    [self.rootViewController.view addSubview:cover];
+    self.currentAlertCover = cover;
+
+    UIView *alert = [[UIView alloc] initWithFrame:CGRectMake(0, 0, alertWidth, alertHeight)];
+    alert.center = cover.center;
+    alert.backgroundColor = [UIColor whiteColor];
+    alert.layer.cornerRadius = 14;
+    alert.layer.masksToBounds = YES;
+    [cover addSubview:alert];
+
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 16, alertWidth, 22)];
+    titleLabel.text = title;
+    titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    titleLabel.textAlignment = NSTextAlignmentCenter;
+    titleLabel.textColor = [UIColor blackColor];
+    [alert addSubview:titleLabel];
+
+    UILabel *msgLabel = [[UILabel alloc] initWithFrame:CGRectMake(15, msgY, textWidth, msgHeight)];
+    msgLabel.text = message;
+    msgLabel.font = msgFont;
+    msgLabel.textAlignment = NSTextAlignmentCenter;
+    msgLabel.textColor = [UIColor darkGrayColor];
+    msgLabel.numberOfLines = 0;
+    [alert addSubview:msgLabel];
+
+    UITextField *field = [[UITextField alloc] initWithFrame:CGRectMake(15, fieldY, textWidth, 34)];
+    field.borderStyle = UITextBorderStyleRoundedRect;
+    field.font = [UIFont systemFontOfSize:14];
+    field.textColor = [UIColor blackColor];
+    field.text = text;
+    field.placeholder = placeholder;
+    field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    field.returnKeyType = UIReturnKeyDone;
+    field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    field.autocorrectionType = UITextAutocorrectionTypeNo;
+    [field addTarget:self action:@selector(confirmInputAlert) forControlEvents:UIControlEventEditingDidEndOnExit];
+    [alert addSubview:field];
+    self.inputAlertField = field;
+
+    UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, lineY, alertWidth, 0.5)];
+    line.backgroundColor = [UIColor lightGrayColor];
+    [alert addSubview:line];
+
+    UIView *vline = [[UIView alloc] initWithFrame:CGRectMake(alertWidth / 2, lineY, 0.5, alertHeight - lineY)];
+    vline.backgroundColor = [UIColor lightGrayColor];
+    [alert addSubview:vline];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.frame = CGRectMake(0, lineY + 0.5, alertWidth / 2, alertHeight - lineY - 0.5);
+    [cancelBtn setTitle:@"取消" forState:UIControlStateNormal];
+    [cancelBtn.titleLabel setFont:[UIFont systemFontOfSize:17]];
+    [cancelBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    [cancelBtn addTarget:self action:@selector(dismissInputAlert) forControlEvents:UIControlEventTouchUpInside];
+    [alert addSubview:cancelBtn];
+
+    UIButton *okBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    okBtn.frame = CGRectMake(alertWidth / 2 + 0.5, lineY + 0.5, alertWidth / 2, alertHeight - lineY - 0.5);
+    [okBtn setTitle:@"确定" forState:UIControlStateNormal];
+    [okBtn.titleLabel setFont:[UIFont boldSystemFontOfSize:17]];
+    [okBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    [okBtn addTarget:self action:@selector(confirmInputAlert) forControlEvents:UIControlEventTouchUpInside];
+    [alert addSubview:okBtn];
+
+    cover.alpha = 0;
+    alert.transform = CGAffineTransformMakeScale(1.2, 1.2);
+    [UIView animateWithDuration:0.2 animations:^{
+        cover.alpha = 1;
+        alert.transform = CGAffineTransformIdentity;
+    } completion:^(BOOL finished) {
+        [field becomeFirstResponder];
+    }];
+}
+
+- (void)closeInputAlertCover {
+    UIView *cover = self.currentAlertCover;
+    if (cover) {
+        [UIView animateWithDuration:0.15 animations:^{
+            cover.alpha = 0;
+        } completion:^(BOOL finished) {
+            [cover removeFromSuperview];
+        }];
+    }
+    if (self.currentAlertCover == cover) {
+        self.currentAlertCover = nil;
+    }
+    self.inputAlertField = nil;
+}
+
+- (void)dismissInputAlert {
+    [self.inputAlertField resignFirstResponder];
+    self.inputAlertHandler = nil;
+    [self closeInputAlertCover];
+}
+
+- (void)confirmInputAlert {
+    void (^handler)(NSString *) = self.inputAlertHandler;
+    self.inputAlertHandler = nil;
+    NSString *value = QQFarmTrimmed(self.inputAlertField.text);
+    [self.inputAlertField resignFirstResponder];
+    [self closeInputAlertCover];
+    if (handler) handler(value ?: @"");
 }
 
 - (void)showCustomAlertWithTitle:(NSString *)title message:(NSString *)message {
