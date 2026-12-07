@@ -32,6 +32,7 @@ static NSString *QQFarmTrimmed(NSString *text) {
 @property (nonatomic, strong) UIButton *closeButton;
 @property (nonatomic, strong) UIButton *addAccountButton; // 添加账号按钮
 @property (nonatomic, strong) UIButton *fetchAccountsButton; // 获取账号按钮（从服务器拉列表）
+@property (nonatomic, copy) NSString *accountsLoadError; // 上次获取账号失败的原因（为空表示成功）
 @property (nonatomic, strong) UIScrollView *accountsScrollView; // 账号列表
 @property (nonatomic, strong) UIRefreshControl *refreshControl; // 下拉刷新控件
 @property (nonatomic, strong) UILabel *friendStatusLabel; // 设置页里的好友抓取状态
@@ -751,9 +752,21 @@ static NSString *QQFarmTrimmed(NSString *text) {
 }
 
 - (void)saveSettings {
-    NSString *server = self.serverInput.text ?: @"";
-    NSString *token = self.tokenInput.text ?: @"";
-    
+    NSString *server = QQFarmTrimmed(self.serverInput.text);
+    NSString *token = QQFarmTrimmed(self.tokenInput.text);
+
+    if (server.length == 0 || token.length == 0) {
+        [self showCustomAlertWithTitle:@"还没填完" message:@"服务器地址和 Admin Token 都要填，否则「获取账号」会失败。"];
+        return;
+    }
+
+    // 统一格式：去掉尾部斜杠，避免拼出 //api/accounts
+    while ([server hasSuffix:@"/"] && server.length > 1) {
+        server = [server substringToIndex:server.length - 1];
+    }
+    self.serverInput.text = server;
+    self.tokenInput.text = token;
+
     NSDictionary *config = @{
         @"QQFarmServer": server,
         @"QQFarmToken": token
@@ -761,6 +774,9 @@ static NSString *QQFarmTrimmed(NSString *text) {
     
     [config writeToFile:[self configFilePath] atomically:YES];
     [self rememberServer:server]; // 服务器地址留个历史，下次点「历史」直接选
+
+    // 保存后立刻拉一次列表，省得再点一次「获取账号」
+    [self fetchAccounts];
     
     // 按钮提示已保存
     NSString *originalTitle = [self.saveConfigButton titleForState:UIControlStateNormal];
@@ -796,53 +812,102 @@ static NSString *QQFarmTrimmed(NSString *text) {
     // 手动点「获取账号」后按钮会变成「获取中…」，这里统一收尾
     NSString *server = QQFarmTrimmed(self.serverInput.text);
     NSString *token = QQFarmTrimmed(self.tokenInput.text);
-    
+
     if (server.length == 0 || token.length == 0) {
-        [self renderAccounts:@[]];
+        [self finishAccountsFetch:@[] error:@"还没填服务器地址或 Token。\n切到「设置」标签填好并保存。"];
         return;
     }
-    
-    NSString *urlString = [server stringByAppendingString:@"/api/accounts"];
-    NSURL *url = [NSURL URLWithString:urlString];
+
+    // 去掉多余的尾部斜杠，否则会拼出 //api/accounts 被服务端 404
+    NSString *base = server;
+    while ([base hasSuffix:@"/"] && base.length > 1) {
+        base = [base substringToIndex:base.length - 1];
+    }
+    if (![base hasPrefix:@"http://"] && ![base hasPrefix:@"https://"]) {
+        [self finishAccountsFetch:@[] error:[NSString stringWithFormat:@"地址缺少 http:// 或 https://\n当前填的是：%@", server]];
+        return;
+    }
+
+    NSURL *url = [NSURL URLWithString:[base stringByAppendingString:@"/api/accounts"]];
     if (!url) {
-        [self renderAccounts:@[]];
+        [self finishAccountsFetch:@[] error:[NSString stringWithFormat:@"服务器地址格式不对：%@", server]];
         return;
     }
-    
+
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.HTTPMethod = @"GET";
     [request setValue:token forHTTPHeaderField:@"x-admin-token"];
     request.timeoutInterval = 10.0;
-    
+
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        NSString *failure = nil;
+
         if (error) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self renderAccounts:@[]];
-                [self.refreshControl endRefreshing];
-            });
-            return;
+            NSString *hint = @"连不上服务器";
+            if (error.code == NSURLErrorTimedOut) {
+                hint = @"请求超时（10 秒没响应）";
+            } else if (error.code == NSURLErrorCannotConnectToHost) {
+                hint = @"连不上服务器（端口没开或 IP 不对）";
+            } else if (error.code == NSURLErrorAppTransportSecurityRequiresSecureConnection) {
+                hint = @"HTTP 被系统的 ATS 拦了\n换成 https 地址（内网穿透的域名）再试";
+            } else if (error.code == NSURLErrorNotConnectedToInternet) {
+                hint = @"手机没有网络";
+            }
+            failure = [NSString stringWithFormat:@"%@\n%@\n地址：%@", hint, error.localizedDescription ?: @"未知网络错误", base];
+        } else if (status == 401) {
+            failure = [NSString stringWithFormat:@"Token 无效（HTTP 401）\n去网页后台重新复制管理令牌，粘贴到「设置」再保存。\n地址：%@", base];
+        } else if (status >= 400 || status == 0) {
+            NSString *rawBody = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+            NSString *snippet = [rawBody stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (snippet.length > 120) snippet = [[snippet substringToIndex:120] stringByAppendingString:@"…"];
+            failure = [NSString stringWithFormat:@"服务器返回 HTTP %ld\n%@\n地址：%@", (long)status, snippet.length > 0 ? snippet : @"（没有内容）", base];
         }
-        
-        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if ([json isKindOfClass:[NSDictionary class]] && [json[@"ok"] boolValue]) {
-            NSDictionary *dataDict = json[@"data"];
-            if ([dataDict isKindOfClass:[NSDictionary class]]) {
-                NSArray *accounts = dataDict[@"accounts"];
-                if ([accounts isKindOfClass:[NSArray class]]) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        [self renderAccounts:accounts];
-                        [self.refreshControl endRefreshing];
-                    });
-                    return;
-                }
+
+        id json = nil;
+        if (data.length > 0) {
+            json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        }
+        NSDictionary *respDict = [json isKindOfClass:[NSDictionary class]] ? json : nil;
+
+        if (!failure) {
+            if (!respDict) {
+                NSString *rawBody = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+                NSString *snippet = [rawBody stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (snippet.length > 120) snippet = [[snippet substringToIndex:120] stringByAppendingString:@"…"];
+                failure = [NSString stringWithFormat:@"返回的不是 JSON（HTTP %ld）\n%@\n确认地址指向 QQFarm 后端，而不是别的服务。", (long)status, snippet.length > 0 ? snippet : @"（空响应）"];
+            } else if (![respDict[@"ok"] boolValue]) {
+                id reason = respDict[@"error"] ?: respDict[@"message"];
+                if ([reason isKindOfClass:[NSDictionary class]]) reason = [reason description];
+                failure = [reason isKindOfClass:[NSString class]] && [reason length] > 0
+                    ? [NSString stringWithFormat:@"服务器拒绝了请求：%@", reason]
+                    : @"服务器返回 ok=false，但没说原因";
             }
         }
-        
+
+        // 解析账号数组：data.accounts（对象）或 data 直接是数组，两种都兼容
+        NSArray *accounts = nil;
+        if (!failure) {
+            id dataValue = respDict[@"data"];
+            if ([dataValue isKindOfClass:[NSDictionary class]] && [((NSDictionary *)dataValue)[@"accounts"] isKindOfClass:[NSArray class]]) {
+                accounts = ((NSDictionary *)dataValue)[@"accounts"];
+            } else if ([dataValue isKindOfClass:[NSArray class]]) {
+                accounts = (NSArray *)dataValue;
+            } else {
+                failure = @"返回里找不到账号列表（data.accounts）\n可能不是 QQFarm 的后端地址。";
+            }
+        }
+
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self renderAccounts:@[]];
-            [self.refreshControl endRefreshing];
+            [self finishAccountsFetch:accounts ?: @[] error:failure];
         });
     }] resume];
+}
+
+- (void)finishAccountsFetch:(NSArray *)accounts error:(NSString *)error {
+    self.accountsLoadError = error;
+    [self renderAccounts:accounts ?: @[]];
+    [self.refreshControl endRefreshing];
 }
 
 - (void)renderAccounts:(NSArray *)accounts {
@@ -857,12 +922,15 @@ static NSString *QQFarmTrimmed(NSString *text) {
     }
     
     if (accounts.count == 0) {
-        UILabel *emptyLabel = [[UILabel alloc] initWithFrame:self.accountsScrollView.bounds];
-        emptyLabel.text = @"服务器上还没有账号\n点下面蓝色「获取账号」刷新列表\n或点绿色「添加账号」用当前 Code 新建";
+        BOOL failed = self.accountsLoadError.length > 0;
+        UILabel *emptyLabel = [[UILabel alloc] initWithFrame:CGRectInset(self.accountsScrollView.bounds, 12, 8)];
+        emptyLabel.text = failed
+            ? [NSString stringWithFormat:@"获取失败\n\n%@", self.accountsLoadError]
+            : @"服务器上还没有账号\n点下面蓝色「获取账号」刷新列表\n或点绿色「添加账号」用当前 Code 新建";
         emptyLabel.numberOfLines = 0;
         emptyLabel.textAlignment = NSTextAlignmentCenter;
-        emptyLabel.textColor = [UIColor grayColor];
-        emptyLabel.font = [UIFont systemFontOfSize:13];
+        emptyLabel.textColor = failed ? [UIColor systemRedColor] : [UIColor grayColor];
+        emptyLabel.font = [UIFont systemFontOfSize:failed ? 12 : 13];
         [self.accountsScrollView addSubview:emptyLabel];
         self.accountsScrollView.contentSize = self.accountsScrollView.bounds.size;
         return;
@@ -1003,7 +1071,7 @@ static NSString *QQFarmTrimmed(NSString *text) {
     [self showCustomConfirmAlertWithTitle:title message:msg confirmHandler:^{
         NSLog(@"确认更新账号: %@", acc[@"name"]);
         
-        NSString *server = self.serverInput.text;
+        NSString *server = QQFarmTrimmed(self.serverInput.text);
         NSString *token = self.tokenInput.text;
         NSString *code = [QQFarmUtils getLastCapturedCode];
         
@@ -1093,7 +1161,7 @@ static NSString *QQFarmTrimmed(NSString *text) {
     [self showCustomConfirmAlertWithTitle:title message:msg confirmHandler:^{
         NSLog(@"确认%@账号: %@", isRunning ? @"停止" : @"启动", acc[@"name"]);
         
-        NSString *server = self.serverInput.text;
+        NSString *server = QQFarmTrimmed(self.serverInput.text);
         NSString *token = self.tokenInput.text;
         
         if (!server || server.length == 0) {
@@ -1153,7 +1221,7 @@ static NSString *QQFarmTrimmed(NSString *text) {
     [self showCustomConfirmAlertWithTitle:title message:msg confirmHandler:^{
         NSLog(@"确认删除账号: %@", acc[@"name"]);
         
-        NSString *server = self.serverInput.text;
+        NSString *server = QQFarmTrimmed(self.serverInput.text);
         NSString *token = self.tokenInput.text;
         
         if (!server || server.length == 0) {
